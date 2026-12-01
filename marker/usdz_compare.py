@@ -145,10 +145,17 @@ def compare_values(a, b, tol: float):
         return "same", ""
     if (a is None) != (b is None):
         return "diff", f"{_short(a)} → {_short(b)}"
+    if not isinstance(a, (str, bytes)) and not isinstance(b, (str, bytes)):
+        try:
+            la, lb = len(a), len(b)  # 배열: 원소 개수 (UV 쌍, 점 등) 부터
+        except TypeError:
+            la = lb = None
+        if la is not None and la != lb:
+            return "diff", f"원소 개수 {la:,} → {lb:,}"
     na, nb = _numbers(a), _numbers(b)
     if na is not None and nb is not None:
         if len(na) != len(nb):
-            return "diff", f"개수 {len(na)} vs {len(nb)}"
+            return "diff", f"값 개수 {len(na):,} → {len(nb):,}"
         if len(na) == 0:
             return "same", ""
         if _np is not None:
@@ -435,8 +442,10 @@ def compare_stages(sa: Usd.Stage, sb: Usd.Stage, rep: Report) -> None:
                           [str(p) for p in xb.GetConnections()])
             meta_skip = {"default", "timeSamples", "typeName", "connectionPaths", "variability", "custom"}
             ma_, mb_ = xa.GetAllAuthoredMetadata(), xb.GetAllAuthoredMetadata()
+            # 메시 / primvar / 변환 속성의 메타데이터 (interpolation, elementSize 등) 는 그 속성과 같은 분류 (판정에 들어간다)
+            meta_code = code if code[0] in "DE" else "G25"
             for key in sorted((set(ma_) | set(mb_)) - meta_skip):
-                rep.value("G25", f"{w} 메타 {key}", ma_.get(key), mb_.get(key))
+                rep.value(meta_code, f"{w} 메타 {key}", ma_.get(key), mb_.get(key))
         # G24: 관계
         ra = {x.GetName(): x for x in a.GetRelationships()}
         rb = {x.GetName(): x for x in b.GetRelationships()}
