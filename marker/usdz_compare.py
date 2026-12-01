@@ -10,7 +10,7 @@
     없으면 그 폴더를 로컬로 내려받거나 (Omniverse Drive / Navigator 다운로드) 로컬 경로로 돌린다.
 
 쓰는 법
-    python usdz_compare.py <루트 경로> [--tol 1e-6] [--ref 기준폴더이름] [--log 결과.txt] [--max-lines 30]
+    python usdz_compare.py <루트 경로> [--tol 1e-6] [--ref 기준폴더이름] [--log 보고서.txt] [--detail 상세.txt]
 
     예) python usdz_compare.py omniverse://server/Projects/Release
         python usdz_compare.py "D:\\work\\Release" --tol 1e-5 --log result.txt
@@ -142,7 +142,7 @@ def compare_values(a, b, tol: float):
     if a is None and b is None:
         return "same", ""
     if (a is None) != (b is None):
-        return "diff", f"{_short(a)} vs {_short(b)}"
+        return "diff", f"{_short(a)} → {_short(b)}"
     na, nb = _numbers(a), _numbers(b)
     if na is not None and nb is not None:
         if len(na) != len(nb):
@@ -167,9 +167,13 @@ def compare_values(a, b, tol: float):
         if worst == 0:
             return "same", ""
         state = "within" if worst <= tol else "diff"
-        return state, f"{count}/{len(na)} 값 다름, 최대 차이 {worst:.3g}"
+        if len(na) <= 4:  # 숫자 하나, 색, 작은 벡터: 값을 그대로
+            fa = ", ".join(f"{float(x):.6g}" for x in na)
+            fb = ", ".join(f"{float(x):.6g}" for x in nb)
+            return state, (f"{fa} → {fb}" if len(na) == 1 else f"({fa}) → ({fb})")
+        return state, f"{count:,}/{len(na):,} 값 다름, 최대 차이 {worst:.3g}"
     ta, tb = _text(a), _text(b)
-    return ("same", "") if ta == tb else ("diff", f"{_short(ta)} vs {_short(tb)}")
+    return ("same", "") if ta == tb else ("diff", f"{_short(ta)} → {_short(tb)}")
 
 
 def _short(v, n: int = 80) -> str:
@@ -213,7 +217,9 @@ class Report:
     def __init__(self, tol: float, max_lines: int):
         self.tol = tol
         self.max_lines = max_lines
-        self.lines = []
+        self.lines = []          # 상세 로그 (--detail)
+        self.items = []          # (코드, 자리, 상태, 설명) 다름 / 오차 안
+        self.notes = []          # (코드, 자리, 설명) 판정에 안 세는 참고
         self.counts = {"same": 0, "within": 0, "diff": 0}
         self.by_code = {}
         self._shown = {}
@@ -222,6 +228,7 @@ class Report:
         self.counts[state] += 1
         if state == "same":
             return
+        self.items.append((code, where, state, note))
         c = self.by_code.setdefault(code, {"within": 0, "diff": 0})
         c[state] += 1
         shown = self._shown.get(code, 0)
@@ -235,6 +242,7 @@ class Report:
 
     def note(self, code: str, where: str, text: str) -> None:
         """판정에 안 세는 참고 줄"""
+        self.notes.append((code, where, text))
         self.lines.append(f"  [{code}] {where}  참고  {text}")
 
     def value(self, code: str, where: str, a, b) -> None:
@@ -250,10 +258,11 @@ def compare_packages(a: bytes, b: bytes, rep: Report) -> bool:
     na, nb = za.namelist(), zb.namelist()
     if set(na) != set(nb):
         only_a, only_b = sorted(set(na) - set(nb)), sorted(set(nb) - set(na))
-        rep.check("A1", "파일 목록", "diff", f"기준에만 {only_a[:5]}, 대상에만 {only_b[:5]}")
+        rep.check("A1", "파일 목록", "diff", f"기준에만 {only_a[:5]}, 비교 폴더에만 {only_b[:5]}")
     else:
         rep.check("A1", "파일 목록", "same")
-    rep.check("A3", "첫 레이어", "same" if na[:1] == nb[:1] else "diff", f"{na[:1]} vs {nb[:1]}")
+    if na[:1] != nb[:1]:  # 이름만 다를 수 있다 (내용은 B~G 에서 비교)
+        rep.note("A3", "첫 레이어 이름", f"{na[:1]} vs {nb[:1]}")
     for name in sorted(set(na) & set(nb)):
         ha = hashlib.sha256(za.read(name)).hexdigest()
         hb = hashlib.sha256(zb.read(name)).hexdigest()
@@ -263,7 +272,7 @@ def compare_packages(a: bytes, b: bytes, rep: Report) -> bool:
             # 레이어 파일은 다시 저장만 해도 바이트가 바뀐다. 값은 B~G 에서 비교하므로 참고만
             rep.note("A2", name, "레이어 바이트 다름 (값은 아래 항목에서 비교)")
         else:
-            rep.check("A2", name, "diff", "내용 다름 (sha256)")  # 텍스처 등은 바이트가 곧 내용
+            rep.check("A2", name, "diff", "파일 내용 다름 (sha256)")  # 텍스처 등은 바이트가 곧 내용
     return False
 
 
@@ -287,16 +296,20 @@ def compare_stages(sa: Usd.Stage, sb: Usd.Stage, rep: Report) -> None:
                         ("endTimeCode", sa.GetEndTimeCode, sb.GetEndTimeCode),
                         ("timeCodesPerSecond", sa.GetTimeCodesPerSecond, sb.GetTimeCodesPerSecond)):
         rep.value("B5", key, fa(), fb())
-    rep.value("B6", "customLayerData", dict(sa.GetRootLayer().customLayerData),
-              dict(sb.GetRootLayer().customLayerData))
+    # B6: 레이어 메타데이터. 저장할 때마다 바뀌는 값 (뷰포트 카메라, 렌더 설정 등) 이 들어가 판정에는 안 센다
+    cla, clb = dict(sa.GetRootLayer().customLayerData), dict(sb.GetRootLayer().customLayerData)
+    for key in sorted(set(cla) | set(clb)):
+        state, note = compare_values(cla.get(key), clb.get(key), rep.tol)
+        if state != "same":
+            rep.note("B6", f"customLayerData {key}", note)
 
     # C7: 프림 경로
     pa = {p.GetPath(): p for p in sa.TraverseAll()}
     pb = {p.GetPath(): p for p in sb.TraverseAll()}
     for path in sorted(set(pa) - set(pb)):
-        rep.check("C7", str(path), "diff", "기준에만 있음")
+        rep.check("C7", str(path), "diff", "기준에만 있음 (비교 폴더에 없음)")
     for path in sorted(set(pb) - set(pa)):
-        rep.check("C7", str(path), "diff", "대상에만 있음")
+        rep.check("C7", str(path), "diff", "비교 폴더에만 있음")
     time = Usd.TimeCode.Default()
     for path in sorted(set(pa) & set(pb)):
         a, b = pa[path], pb[path]
@@ -308,21 +321,14 @@ def compare_stages(sa: Usd.Stage, sb: Usd.Stage, rep: Report) -> None:
         rep.value("C8", f"{where} kind", Usd.ModelAPI(a).GetKind(), Usd.ModelAPI(b).GetKind())
         rep.value("C8", f"{where} active", a.IsActive(), b.IsActive())
         rep.value("C8", f"{where} instanceable", a.IsInstanceable(), b.IsInstanceable())
-        rep.value("C9", f"{where} 자식 순서", [c.GetName() for c in a.GetAllChildren()],
-                  [c.GetName() for c in b.GetAllChildren()])
+        ka, kb = [c.GetName() for c in a.GetAllChildren()], [c.GetName() for c in b.GetAllChildren()]
+        common = set(ka) & set(kb)  # 있고 없고는 C7 이 본다. 여기서는 양쪽 다 있는 자식의 순서만
+        rep.value("C9", f"{where} 자식 순서", [n for n in ka if n in common], [n for n in kb if n in common])
         # D11: 월드 변환
         if a.IsA(UsdGeom.Xformable) and b.IsA(UsdGeom.Xformable):
             ma = UsdGeom.Xformable(a).ComputeLocalToWorldTransform(time)
             mb = UsdGeom.Xformable(b).ComputeLocalToWorldTransform(time)
             rep.value("D11", f"{where} 월드 행렬", ma, mb)
-            # E13 월드 points
-            if a.IsA(UsdGeom.PointBased) and b.IsA(UsdGeom.PointBased):
-                pts_a = UsdGeom.PointBased(a).GetPointsAttr().Get(time)
-                pts_b = UsdGeom.PointBased(b).GetPointsAttr().Get(time)
-                if pts_a is not None and pts_b is not None and len(pts_a) == len(pts_b):
-                    wa = [ma.Transform(p) for p in pts_a]
-                    wb = [mb.Transform(p) for p in pts_b]
-                    rep.value("E13", f"{where} 월드 points", wa, wb)
         # F19: 연결된 머티리얼
         if a.IsA(UsdGeom.Imageable) or a.IsA(UsdGeom.Subset):
             ba = UsdShade.MaterialBindingAPI(a).ComputeBoundMaterial()[0]
@@ -344,7 +350,7 @@ def compare_stages(sa: Usd.Stage, sb: Usd.Stage, rep: Report) -> None:
             code = _code(a, name)
             w = f"{where}.{name}"
             if name not in aa or name not in ab:
-                rep.check(code, w, "diff", "기준에만 있음" if name in aa else "대상에만 있음")
+                rep.check(code, w, "diff", "기준에만 있음" if name in aa else "비교 폴더에만 있음")
                 continue
             xa, xb = aa[name], ab[name]
             rep.value(code, f"{w} 타입", str(xa.GetTypeName()), str(xb.GetTypeName()))
@@ -370,7 +376,7 @@ def compare_stages(sa: Usd.Stage, sb: Usd.Stage, rep: Report) -> None:
         for name in sorted(set(ra) | set(rb)):
             code = "F19" if name.startswith("material:binding") else "G24"
             if name not in ra or name not in rb:
-                rep.check(code, f"{where}.{name}", "diff", "기준에만 있음" if name in ra else "대상에만 있음")
+                rep.check(code, f"{where}.{name}", "diff", "기준에만 있음" if name in ra else "비교 폴더에만 있음")
                 continue
             rep.value(code, f"{where}.{name}", [str(p) for p in ra[name].GetTargets()],
                       [str(p) for p in rb[name].GetTargets()])
@@ -410,8 +416,43 @@ def compare_pair(path_a: str, path_b: str, tol: float, max_lines: int, work: str
 # -- 실행 ----------------------------------------------------------------------------------
 
 
-def run(root: str, tol: float = 1e-6, ref: str = None, max_lines: int = 30, out=print) -> list:
-    """루트 아래 폴더들의 같은 이름 usdz 비교. [(이름, 폴더, 판정, 다름 수, 오차 안 수)]"""
+CATEGORIES = (("A", "패키지 구성"), ("B", "스테이지 설정"), ("C", "프림 구조"), ("D", "변환"),
+              ("E", "지오메트리"), ("F", "머티리얼·텍스처"), ("G", "기타 속성·메타데이터"))
+_CAT = dict(CATEGORIES)
+_NOTE_TEXT = {"A2": "패키지 안 레이어 파일 바이트", "A3": "패키지 첫 레이어 파일 이름",
+              "B6": "레이어 메타데이터 customLayerData"}
+
+
+def ref_stats(data: bytes, work: str) -> str:
+    """기준 usdz 의 구성 한 줄: 프림, 메시, 점, 머티리얼, 텍스처 (패키지 안 비 USD 파일)"""
+    names = zipfile.ZipFile(io.BytesIO(data)).namelist()
+    textures = sum(1 for n in names if not n.lower().endswith(_LAYER_EXT))
+    path = os.path.join(work, "ref.usdz")
+    os.makedirs(work, exist_ok=True)
+    with open(path, "wb") as h:
+        h.write(data)
+    stage = Usd.Stage.Open(path)
+    prims = meshes = points = materials = 0
+    for p in stage.TraverseAll():
+        prims += 1
+        if p.IsA(UsdGeom.Mesh):
+            meshes += 1
+            pts = UsdGeom.Mesh(p).GetPointsAttr().Get()
+            points += len(pts) if pts is not None else 0
+        elif p.IsA(UsdShade.Material):
+            materials += 1
+    del stage
+    return f"프림 {prims:,} · 메시 {meshes:,} · 점 {points:,} · 머티리얼 {materials:,} · 텍스처 {textures:,}"
+
+
+def _folders(fs, others) -> str:
+    return "모든 비교 폴더" if len(fs) == len(others) and len(fs) > 1 else ", ".join(fs)
+
+
+def run(root: str, tol: float = 1e-6, ref: str = None, max_lines: int = 30, out=print, detail=None,
+        per_cat: int = 3) -> list:
+    """루트 아래 폴더들의 같은 이름 usdz 비교, 보고서 형식으로 out 에 쓴다.
+    detail 이 있으면 줄 단위 상세 로그를 거기에. 돌려주는 값: [(이름, 판정, 같은 폴더 수, 폴더 수, 다른 폴더 {폴더: [분류]})]"""
     folders, _files = list_dir(root)
     if not folders:
         raise SystemExit(f"하위 폴더가 없습니다: {root}")
@@ -422,48 +463,120 @@ def run(root: str, tol: float = 1e-6, ref: str = None, max_lines: int = 30, out=
     base = ref or folders[0]
     if base not in files:
         raise SystemExit(f"기준 폴더가 없습니다: {base} (있는 폴더: {folders})")
-    out(f"루트: {root}")
-    out(f"폴더 {len(folders)}개, 기준: {base}, 허용 오차: {tol}")
     names = sorted(set().union(*files.values()))
-    results = []
+    others_all = [f for f in folders if f != base]
+    out("USDZ 동형 검증 보고")
+    out(f"루트      : {root}")
+    out(f"기준 폴더 : {base}   비교 폴더 {len(others_all)}개   허용 오차 {tol:g}")
+    out(f"검증 항목 : {', '.join(n for _c, n in CATEGORIES)}")
+    out("판정 기준 : 모든 항목이 기준과 같거나 허용 오차 안이면 동형")
+    summary = []
     work = tempfile.mkdtemp(prefix="usdz_compare_")
     try:
-        for name in names:
+        for k, name in enumerate(names, 1):
             have = [f for f in folders if name in files[f]]
             missing = [f for f in folders if name not in files[f]]
             out("")
-            out(f"=== {name}  (있는 폴더 {len(have)}/{len(folders)})")
-            if missing:
-                out(f"  없는 폴더: {', '.join(missing)}")
             if base not in have:
-                out(f"  기준 폴더 {base} 에 없어 비교하지 않음")
+                out(f"[{k}] {name} — 비교 안 함 (기준 폴더 {base} 에 없음)")
+                summary.append((name, "비교 안 함", 0, len(folders), {}))
                 continue
-            for folder in have:
-                if folder == base:
-                    continue
+            others = [f for f in have if f != base]
+            if not others:
+                out(f"[{k}] {name} — 비교 불가 (기준 폴더 {base} 에만 있음)")
+                summary.append((name, "비교 불가", 1, len(folders), {}))
+                continue
+            reports, failed = {}, {}
+            for folder in others:
                 pa, pb = _join(_join(root, base), name), _join(_join(root, folder), name)
                 try:
-                    v, rep = compare_pair(pa, pb, tol, max_lines, os.path.join(work, f"{len(results)}"))
+                    v, rp = compare_pair(pa, pb, tol, max_lines, os.path.join(work, f"{k}_{folder}"))
+                    reports[folder] = (v, rp)
                 except Exception as e:
-                    out(f"  - {folder}: 비교 실패: {type(e).__name__}: {e}")
-                    results.append((name, folder, "비교 실패", 0, 0))
-                    continue
-                out(f"  - {folder}: {v}  (같음 {rep.counts['same']}, 오차 안 {rep.counts['within']}, "
-                    f"다름 {rep.counts['diff']})")
-                for line in rep.lines:
-                    out(line)
-                if rep.by_code:
-                    out("    항목별: " + ", ".join(f"{c} 다름 {n['diff']} / 오차 안 {n['within']}"
-                                              for c, n in sorted(rep.by_code.items())))
-                results.append((name, folder, v, rep.counts["diff"], rep.counts["within"]))
+                    failed[folder] = f"{type(e).__name__}: {e}"
+                if detail is not None:
+                    detail(f"=== {name}  {base} vs {folder}: " + (reports[folder][0] if folder in reports
+                                                                   else f"비교 실패 {failed[folder]}"))
+                    if folder in reports:
+                        for line in reports[folder][1].lines:
+                            detail(line)
+            try:
+                stats = ref_stats(read_bytes(_join(_join(root, base), name)), os.path.join(work, f"{k}_ref"))
+            except Exception as e:
+                stats = f"구성을 못 읽음 ({type(e).__name__})"
+            diff_folders = {f: sorted({_CAT[c[0]] for c, _w, st, _n in rp.items if st == "diff"},
+                                      key=lambda x: [n for _c, n in CATEGORIES].index(x))
+                            for f, (v, rp) in reports.items() if rp.counts["diff"]}
+            same_n = 1 + sum(1 for f in reports if f not in diff_folders)
+            iso = not diff_folders and not failed and not missing
+            label = "동형" if iso else "동형 아님"
+            head = f"같음 {same_n}/{len(folders)}"
+            if diff_folders:
+                head += f", 다름 {len(diff_folders)}: {', '.join(diff_folders)}"
+            if missing:
+                head += f", 없음 {len(missing)}: {', '.join(missing)}"
+            if failed:
+                head += f", 실패 {len(failed)}: {', '.join(failed)}"
+            out(f"[{k}] {name} — {label} ({head})")
+            out(f"    구성 : {stats}")
+            bad_cats = {c[0] for _f, (v, rp) in reports.items() for c, _w, st, _n in rp.items if st == "diff"}
+            same_cats = [n for c, n in CATEGORIES if c not in bad_cats]
+            out(f"    동일 : {', '.join(same_cats) if same_cats else '없음'}")
+            # 차이: 분류별로, 같은 자리는 폴더를 모아서
+            if not bad_cats:
+                out("    차이 : 없음")
+            else:
+                out("    차이 :")
+                for c, cat in CATEGORIES:
+                    if c not in bad_cats:
+                        continue
+                    grouped = {}
+                    for f, (v, rp) in reports.items():
+                        for code, where, st, note in rp.items:
+                            if st == "diff" and code[0] == c:
+                                grouped.setdefault(where, []).append((f, note))
+                    shown = 0
+                    for where, hits in grouped.items():
+                        if shown == per_cat:
+                            out(f"      · {cat} — 그 밖 {len(grouped) - per_cat}곳 (--detail 로그 참고)")
+                            break
+                        notes = {n for _f, n in hits}
+                        note = hits[0][1] if len(notes) == 1 else f"{hits[0][1]} 등 (폴더마다 값 다름)"
+                        out(f"      · {cat} — {where}: {note}  [{_folders([f for f, _n in hits], others)}]")
+                        shown += 1
+            # 허용 오차 안
+            within = {}
+            for f, (v, rp) in reports.items():
+                for code, where, st, note in rp.items:
+                    if st == "within":
+                        within.setdefault(_CAT[code[0]], set()).add(f)
+            if within:
+                out("    오차 안: " + "; ".join(f"{cat} [{_folders(sorted(fs), others)}]"
+                                              for cat, fs in within.items()))
+            # 참고 (판정에 안 셈)
+            notes = {}
+            for f, (v, rp) in reports.items():
+                for code, where, text in rp.notes:
+                    key = _NOTE_TEXT.get(code, code) + (f" ({where.split()[-1]})" if code == "B6" else "")
+                    notes.setdefault(key, set()).add(f)
+            if notes:
+                out("    참고 : " + "; ".join(f"{key} 다름 [{_folders(sorted(fs), others)}]"
+                                           for key, fs in notes.items()) + " — 형상과 무관, 판정에 안 셈")
+            for f, err in failed.items():
+                out(f"    실패 : {f} — {err}")
+            summary.append((name, label, same_n, len(folders), diff_folders))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     out("")
-    out("=== 요약 (기준: " + base + ")")
-    width = max([len(r[0]) for r in results] + [4])
-    for name, folder, v, nd, nw in results:
-        out(f"  {name.ljust(width)}  {folder}  {v}" + (f"  (다름 {nd}, 오차 안 {nw})" if nd or nw else ""))
-    return results
+    out("요약")
+    width = max([len(r[0]) for r in summary] + [4])
+    out(f"  {'파일'.ljust(width)}  {'판정':<6}  {'같음':>6}  다른 폴더 (다른 항목)")
+    for name, label, same_n, total, diff_folders in summary:
+        others_txt = "; ".join(f"{f} ({', '.join(cats)})" for f, cats in diff_folders.items()) or "-"
+        out(f"  {name.ljust(width)}  {label:<6}  {f'{same_n}/{total}':>6}  {others_txt}")
+    iso_n = sum(1 for r in summary if r[1] == "동형")
+    out(f"  → 동형 {iso_n} / {len(summary)} 종")
+    return summary
 
 
 def main(argv=None) -> int:
@@ -472,13 +585,15 @@ def main(argv=None) -> int:
     parser.add_argument("--tol", type=float, default=1e-6, help="숫자 허용 오차 (기본 1e-6, 0 이면 완전 일치만)")
     parser.add_argument("--ref", default=None, help="기준 폴더 이름 (기본: 이름순 첫 폴더)")
     parser.add_argument("--log", default=None, help="결과를 이 파일에도 쓴다 (UTF-8)")
-    parser.add_argument("--max-lines", type=int, default=30, help="항목별로 보여 줄 차이 줄 수 (기본 30)")
+    parser.add_argument("--max-lines", type=int, default=30, help="상세 로그에서 항목별로 보여 줄 차이 줄 수 (기본 30)")
+    parser.add_argument("--detail", default=None, help="줄 단위 상세 로그 파일 (UTF-8)")
     args = parser.parse_args(argv)
     try:
         sys.stdout.reconfigure(encoding="utf-8")  # Windows 콘솔 한글
     except Exception:
         pass
     log = open(args.log, "w", encoding="utf-8") if args.log else None
+    det = open(args.detail, "w", encoding="utf-8") if args.detail else None
 
     def out(line: str) -> None:
         print(line)
@@ -486,11 +601,13 @@ def main(argv=None) -> int:
             log.write(line + "\n")
 
     try:
-        results = run(args.root, args.tol, args.ref, args.max_lines, out)
+        results = run(args.root, args.tol, args.ref, args.max_lines, out,
+                      detail=(lambda line: det.write(line + "\n")) if det else None)
     finally:
-        if log:
-            log.close()
-    return 1 if any(r[2] in ("다름", "비교 실패") for r in results) else 0
+        for f in (log, det):
+            if f:
+                f.close()
+    return 0 if all(r[1] == "동형" for r in results) else 1
 
 
 if __name__ == "__main__":
