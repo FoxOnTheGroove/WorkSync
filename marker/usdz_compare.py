@@ -145,9 +145,10 @@ def compare_values(a, b, tol: float):
         return "same", ""
     if (a is None) != (b is None):
         return "diff", f"{_short(a)} → {_short(b)}"
+    la = None
     if not isinstance(a, (str, bytes)) and not isinstance(b, (str, bytes)):
         try:
-            la, lb = len(a), len(b)  # 배열: 원소 개수 (UV 쌍, 점 등) 부터
+            la, lb = len(a), len(b)  # 배열: 원소 개수 (버텍스, UV 쌍 등) 부터
         except TypeError:
             la = lb = None
         if la is not None and la != lb:
@@ -158,29 +159,44 @@ def compare_values(a, b, tol: float):
             return "diff", f"값 개수 {len(na):,} → {len(nb):,}"
         if len(na) == 0:
             return "same", ""
+        # 원소 (버텍스 하나 = 좌표 k 개) 단위로 센다
+        n_el = la if la and len(na) % la == 0 else len(na)
+        k = len(na) // n_el
         if _np is not None:
-            x, y = _np.asarray(na, dtype=float), _np.asarray(nb, dtype=float)
-            both_nan = _np.isnan(x) & _np.isnan(y)
-            d = _np.where(both_nan, 0.0, _np.abs(x - y))
+            x = _np.asarray(na, dtype=float).reshape(n_el, k)
+            y = _np.asarray(nb, dtype=float).reshape(n_el, k)
+            d = _np.where(_np.isnan(x) & _np.isnan(y), 0.0, _np.abs(x - y))
             d = _np.where(_np.isnan(d), _np.inf, d)
-            worst, count = float(d.max()), int((d > 0).sum())
+            per = d.max(axis=1)  # 원소마다 가장 큰 좌표 차이
+            worst = float(per.max())
+            changed = int((per > 0).sum())
+            over = int((per > tol).sum())
+            first = int(_np.argmax(per > 0)) if changed else -1
         else:
-            worst, count = 0.0, 0
-            for x, y in zip(na, nb):
-                if math.isnan(x) and math.isnan(y):
-                    continue
-                dd = abs(x - y) if not (math.isnan(x) or math.isnan(y)) else math.inf
-                if dd > 0:
-                    count += 1
-                    worst = max(worst, dd)
+            per = []
+            for e in range(n_el):
+                m = 0.0
+                for c in range(k):
+                    xv, yv = na[e * k + c], nb[e * k + c]
+                    if math.isnan(xv) and math.isnan(yv):
+                        continue
+                    m = max(m, abs(xv - yv) if not (math.isnan(xv) or math.isnan(yv)) else math.inf)
+                per.append(m)
+            worst = max(per)
+            changed = sum(1 for m in per if m > 0)
+            over = sum(1 for m in per if m > tol)
+            first = next((e for e, m in enumerate(per) if m > 0), -1)
         if worst == 0:
             return "same", ""
         state = "within" if worst <= tol else "diff"
         if len(na) <= 4:  # 숫자 하나, 색, 작은 벡터: 값을 그대로
-            fa = ", ".join(f"{float(x):.6g}" for x in na)
-            fb = ", ".join(f"{float(x):.6g}" for x in nb)
+            fa = ", ".join(f"{float(v):.6g}" for v in na)
+            fb = ", ".join(f"{float(v):.6g}" for v in nb)
             return state, (f"{fa} → {fb}" if len(na) == 1 else f"({fa}) → ({fb})")
-        return state, f"{count:,}/{len(na):,} 값 다름, 최대 차이 {worst:.3g}"
+        text = f"원소 {changed:,}/{n_el:,} 다름"
+        if state == "diff" and over != changed:
+            text += f" (허용 오차 넘음 {over:,})"
+        return state, f"{text}, 최대 차이 {worst:.3g}, 첫 위치 #{first}"
     ta, tb = _text(a), _text(b)
     return ("same", "") if ta == tb else ("diff", f"{_short(ta)} → {_short(tb)}")
 
