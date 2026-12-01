@@ -5,6 +5,7 @@
 
 필요한 것
     pip install usd-core          (pxr)
+    pip install pillow            (텍스처 픽셀 비교. 없으면 텍스처는 바이트로만 판단)
     numpy                          (있으면 큰 배열 비교가 빠르다. 없어도 된다)
     omniverse:// 경로를 직접 읽으려면 Omniverse Client 라이브러리 (import omni.client) 가 필요하다.
     없으면 그 폴더를 로컬로 내려받거나 (Omniverse Drive / Navigator 다운로드) 로컬 경로로 돌린다.
@@ -250,30 +251,95 @@ class Report:
         self.check(code, where, state, note)
 
 
-def compare_packages(a: bytes, b: bytes, rep: Report) -> bool:
-    """A: 패키지. 바이트까지 완전히 같으면 True"""
-    if a == b:
-        return True
-    za, zb = zipfile.ZipFile(io.BytesIO(a)), zipfile.ZipFile(io.BytesIO(b))
+_IMAGE_EXT = (".png", ".jpg", ".jpeg", ".tga", ".bmp", ".tif", ".tiff", ".gif", ".webp")
+
+
+def used_files(stage: Usd.Stage) -> set:
+    """장면이 실제로 쓰는 패키지 안 파일 (레이어 + 속성의 에셋 경로). 패키지 안 경로로"""
+    used = set()
+
+    def inner(resolved: str):
+        # usdz 안 파일은 ".../x.usdz[0/tex.png]" 꼴로 해석된다
+        if resolved and resolved.endswith("]") and "[" in resolved:
+            used.add(resolved[resolved.rindex("[") + 1:-1])
+
+    for layer in stage.GetUsedLayers():
+        inner(layer.identifier)
+    for prim in stage.TraverseAll():
+        for attr in prim.GetAttributes():
+            try:
+                v = attr.Get()
+            except Exception:
+                continue
+            values = v if isinstance(v, (list, tuple)) or type(v).__name__ == "AssetPathArray" else [v]
+            for x in values:
+                if isinstance(x, Sdf.AssetPath):
+                    inner(x.resolvedPath)
+    return used
+
+
+def compare_images(a: bytes, b: bytes):
+    """(상태, 설명). Pillow 로 픽셀 비교. 없으면 None"""
+    try:
+        from PIL import Image, ImageChops
+    except Exception:
+        return None
+    try:
+        ia, ib = Image.open(io.BytesIO(a)), Image.open(io.BytesIO(b))
+        if ia.size != ib.size:
+            return "diff", f"이미지 크기 {ia.size[0]}x{ia.size[1]} → {ib.size[0]}x{ib.size[1]}"
+        ia, ib = ia.convert("RGBA"), ib.convert("RGBA")
+        d = ImageChops.difference(ia, ib)
+        # 채널마다 최대 차이 (getbbox 는 RGBA 면 알파만 봐서 색 변화를 놓친다)
+        worst = max(max((i for i, n in enumerate(d.getchannel(c).histogram()) if n), default=0) for c in "RGBA")
+        if worst == 0:
+            return "same", ""
+        flags = [d.getchannel(c).point(lambda x: 255 if x else 0) for c in "RGBA"]
+        any_ch = ImageChops.lighter(ImageChops.lighter(flags[0], flags[1]), ImageChops.lighter(flags[2], flags[3]))
+        changed = ia.size[0] * ia.size[1] - any_ch.histogram()[0]
+        total = ia.size[0] * ia.size[1]
+        return "diff", f"픽셀 {changed:,}/{total:,} 다름 ({changed / total:.2%}), 채널 최대 차이 {worst}/255"
+    except Exception as e:
+        return "diff", f"이미지를 못 열어 바이트로 판단: 내용 다름 ({type(e).__name__})"
+
+
+def compare_packages(za, zb, rep: Report, used_a: set, used_b: set) -> None:
+    """A: 패키지. 보이는 결과에 영향이 있는 차이만 '다름'으로 센다.
+    레이어 파일 (내용은 B~G 에서 비교), 장면이 안 쓰는 파일, 다시 인코딩만 된 이미지 (픽셀 같음) 는 참고"""
     na, nb = za.namelist(), zb.namelist()
-    if set(na) != set(nb):
-        only_a, only_b = sorted(set(na) - set(nb)), sorted(set(nb) - set(na))
-        rep.check("A1", "파일 목록", "diff", f"기준에만 {only_a[:5]}, 비교 폴더에만 {only_b[:5]}")
-    else:
-        rep.check("A1", "파일 목록", "same")
-    if na[:1] != nb[:1]:  # 이름만 다를 수 있다 (내용은 B~G 에서 비교)
-        rep.note("A3", "첫 레이어 이름", f"{na[:1]} vs {nb[:1]}")
-    for name in sorted(set(na) & set(nb)):
-        ha = hashlib.sha256(za.read(name)).hexdigest()
-        hb = hashlib.sha256(zb.read(name)).hexdigest()
-        if ha == hb:
-            rep.check("A2", name, "same")
-        elif name.lower().endswith(_LAYER_EXT):
-            # 레이어 파일은 다시 저장만 해도 바이트가 바뀐다. 값은 B~G 에서 비교하므로 참고만
-            rep.note("A2", name, "레이어 바이트 다름 (값은 아래 항목에서 비교)")
+    for name in sorted(set(na) ^ set(nb)):
+        side = "기준에만" if name in na else "비교 폴더에만"
+        if name.lower().endswith(_LAYER_EXT):
+            rep.note("A1", name, f"레이어 파일 이름 다름 ({side} 있음, 내용은 장면 비교에서 확인)")
+        elif name not in (used_a if name in na else used_b):
+            rep.note("A1", name, f"장면이 안 쓰는 파일 ({side} 있음)")
         else:
-            rep.check("A2", name, "diff", "파일 내용 다름 (sha256)")  # 텍스처 등은 바이트가 곧 내용
-    return False
+            rep.check("A1", name, "diff", f"장면이 쓰는 파일이 {side} 있음")
+    if na[:1] != nb[:1]:  # 이름만 다를 수 있다 (내용은 B~G 에서 비교)
+        rep.note("A3", "첫 레이어 이름", f"{na[:1]} → {nb[:1]}")
+    for name in sorted(set(na) & set(nb)):
+        da, db = za.read(name), zb.read(name)
+        if hashlib.sha256(da).digest() == hashlib.sha256(db).digest():
+            rep.check("A2", name, "same")
+            continue
+        if name.lower().endswith(_LAYER_EXT):
+            rep.note("A2", name, "레이어 파일 바이트 다름 (값은 장면 비교에서 확인)")
+            continue
+        if name not in used_a and name not in used_b:
+            rep.note("A2", name, "장면이 안 쓰는 파일 내용 다름")
+            continue
+        if name.lower().endswith(_IMAGE_EXT):
+            got = compare_images(da, db)
+            where = f"텍스처 {name}"
+            if got is None:
+                rep.check("F22", where, "diff", "이미지 바이트 다름 (Pillow 가 없어 픽셀 비교 못 함)")
+            elif got[0] == "same":
+                rep.note("A2", name, "이미지 다시 인코딩됨 (픽셀 같음)")
+                rep.check("F22", where, "same")
+            else:
+                rep.check("F22", where, "diff", got[1])
+            continue
+        rep.check("A2", name, "diff", "파일 내용 다름 (sha256)")
 
 
 _LAYER_EXT = (".usd", ".usda", ".usdc")
@@ -396,7 +462,7 @@ def compare_pair(path_a: str, path_b: str, tol: float, max_lines: int, work: str
     """두 usdz 비교 -> (판정, Report)"""
     rep = Report(tol, max_lines)
     data_a, data_b = read_bytes(path_a), read_bytes(path_b)
-    if compare_packages(data_a, data_b, rep):
+    if data_a == data_b:
         return verdict(True, rep), rep
     # 임시 폴더에 받아 연다 (omniverse:// 도 Kit 밖 pxr 로 열 수 있게)
     fa = os.path.join(work, "a", os.path.basename(path_a.replace("/", os.sep)))
@@ -407,6 +473,8 @@ def compare_pair(path_a: str, path_b: str, tol: float, max_lines: int, work: str
             h.write(data)
     sa, sb = Usd.Stage.Open(fa), Usd.Stage.Open(fb)
     try:
+        compare_packages(zipfile.ZipFile(io.BytesIO(data_a)), zipfile.ZipFile(io.BytesIO(data_b)), rep,
+                         used_files(sa), used_files(sb))
         compare_stages(sa, sb, rep)
     finally:
         del sa, sb
@@ -419,7 +487,7 @@ def compare_pair(path_a: str, path_b: str, tol: float, max_lines: int, work: str
 CATEGORIES = (("A", "패키지 구성"), ("B", "스테이지 설정"), ("C", "프림 구조"), ("D", "변환"),
               ("E", "지오메트리"), ("F", "머티리얼·텍스처"), ("G", "기타 속성·메타데이터"))
 _CAT = dict(CATEGORIES)
-_NOTE_TEXT = {"A2": "패키지 안 레이어 파일 바이트", "A3": "패키지 첫 레이어 파일 이름",
+_NOTE_TEXT = {"A1": "패키지 파일 목록 (레이어 이름 / 안 쓰는 파일)", "A2": "패키지 파일 바이트 (레이어 / 다시 인코딩 / 안 쓰는 파일)", "A3": "패키지 첫 레이어 파일 이름",
               "B6": "레이어 메타데이터 customLayerData"}
 
 
