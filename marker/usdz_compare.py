@@ -25,7 +25,8 @@
                  E17 extent / subdivisionScheme / doubleSided / orientation  E18 GeomSubset
     F 머티리얼   F19 연결된 머티리얼  F20 셰이더 id / 입력값  F21 셰이더 연결  F22 텍스처 경로
     G 그 밖      G23 그 밖의 속성 (값 / 시간 샘플)  G24 관계  G25 프림 / 속성 메타데이터
-    H 요약       판정: 완전 동일 (바이트) / 값 동일 / 허용 오차 안에서 동일 / 다름
+    판정 (동형): 프림 계층, 변환, 메시 (위상 / 버텍스 / 법선), primvar (st 등), 텍스처 (픽셀) 가 같거나 허용 오차 안.
+                 머티리얼 값, 스테이지 설정, 기타 속성은 차이만 보여 주고 판정에 안 센다 (--strict 면 센다)
 """
 
 import argparse
@@ -484,9 +485,19 @@ def compare_pair(path_a: str, path_b: str, tol: float, max_lines: int, work: str
 # -- 실행 ----------------------------------------------------------------------------------
 
 
-CATEGORIES = (("A", "패키지 구성"), ("B", "스테이지 설정"), ("C", "프림 구조"), ("D", "변환"),
-              ("E", "지오메트리"), ("F", "머티리얼·텍스처"), ("G", "기타 속성·메타데이터"))
-_CAT = dict(CATEGORIES)
+# 분류: (이름, 코드들, 판정에 넣는가). 판정 = 프림 계층, 변환, 메시, primvar, 텍스처·에셋 (데이터가 같으면 동형)
+CATEGORIES = (
+    ("프림 계층", ("C7", "C8", "C9"), True),
+    ("변환", ("D10", "D11"), True),
+    ("메시", ("E12", "E13", "E14", "E17", "E18"), True),
+    ("primvar", ("E15", "E16"), True),
+    ("텍스처·에셋", ("F22", "A1", "A2"), True),
+    ("머티리얼 값·연결", ("F19", "F20", "F21"), False),
+    ("스테이지 설정", ("B4", "B5", "B6"), False),
+    ("기타 속성·메타데이터", ("G23", "G24", "G25", "A3"), False),
+)
+_CAT = {code: name for name, codes, _j in CATEGORIES for code in codes}
+_ORDER = [name for name, _c, _j in CATEGORIES]
 _NOTE_TEXT = {"A1": "패키지 파일 목록 (레이어 이름 / 안 쓰는 파일)", "A2": "패키지 파일 바이트 (레이어 / 다시 인코딩 / 안 쓰는 파일)", "A3": "패키지 첫 레이어 파일 이름",
               "B6": "레이어 메타데이터 customLayerData"}
 
@@ -518,7 +529,7 @@ def _folders(fs, others) -> str:
 
 
 def run(root: str, tol: float = 1e-6, ref: str = None, max_lines: int = 30, out=print, detail=None,
-        per_cat: int = 3) -> list:
+        per_cat: int = 3, strict: bool = False) -> list:
     """루트 아래 폴더들의 같은 이름 usdz 비교, 보고서 형식으로 out 에 쓴다.
     detail 이 있으면 줄 단위 상세 로그를 거기에. 돌려주는 값: [(이름, 판정, 같은 폴더 수, 폴더 수, 다른 폴더 {폴더: [분류]})]"""
     folders, _files = list_dir(root)
@@ -533,11 +544,15 @@ def run(root: str, tol: float = 1e-6, ref: str = None, max_lines: int = 30, out=
         raise SystemExit(f"기준 폴더가 없습니다: {base} (있는 폴더: {folders})")
     names = sorted(set().union(*files.values()))
     others_all = [f for f in folders if f != base]
+    judged = {name for name, _c, j in CATEGORIES if j or strict}
     out("USDZ 동형 검증 보고")
     out(f"루트      : {root}")
     out(f"기준 폴더 : {base}   비교 폴더 {len(others_all)}개   허용 오차 {tol:g}")
-    out(f"검증 항목 : {', '.join(n for _c, n in CATEGORIES)}")
-    out("판정 기준 : 모든 항목이 기준과 같거나 허용 오차 안이면 동형")
+    out(f"판정 항목 : {', '.join(n for n in _ORDER if n in judged)}")
+    rest = [n for n in _ORDER if n not in judged]
+    if rest:
+        out(f"판정 외   : {', '.join(rest)} (차이는 보여 주지만 판정에 안 셈)")
+    out("판정 기준 : 판정 항목이 모두 기준과 같거나 허용 오차 안이면 동형")
     summary = []
     work = tempfile.mkdtemp(prefix="usdz_compare_")
     try:
@@ -572,9 +587,12 @@ def run(root: str, tol: float = 1e-6, ref: str = None, max_lines: int = 30, out=
                 stats = ref_stats(read_bytes(_join(_join(root, base), name)), os.path.join(work, f"{k}_ref"))
             except Exception as e:
                 stats = f"구성을 못 읽음 ({type(e).__name__})"
-            diff_folders = {f: sorted({_CAT[c[0]] for c, _w, st, _n in rp.items if st == "diff"},
-                                      key=lambda x: [n for _c, n in CATEGORIES].index(x))
-                            for f, (v, rp) in reports.items() if rp.counts["diff"]}
+            def cats_of(rp, state, inside):
+                return {_CAT.get(c, "기타 속성·메타데이터") for c, _w, st, _n in rp.items
+                        if st == state and (_CAT.get(c, "기타 속성·메타데이터") in judged) == inside}
+
+            diff_folders = {f: sorted(cats_of(rp, "diff", True), key=_ORDER.index)
+                            for f, (v, rp) in reports.items() if cats_of(rp, "diff", True)}
             same_n = 1 + sum(1 for f in reports if f not in diff_folders)
             iso = not diff_folders and not failed and not missing
             label = "동형" if iso else "동형 아님"
@@ -587,41 +605,41 @@ def run(root: str, tol: float = 1e-6, ref: str = None, max_lines: int = 30, out=
                 head += f", 실패 {len(failed)}: {', '.join(failed)}"
             out(f"[{k}] {name} — {label} ({head})")
             out(f"    구성 : {stats}")
-            bad_cats = {c[0] for _f, (v, rp) in reports.items() for c, _w, st, _n in rp.items if st == "diff"}
-            same_cats = [n for c, n in CATEGORIES if c not in bad_cats]
+            bad = set().union(*[cats_of(rp, "diff", True) for _v, rp in reports.values()]) if reports else set()
+            same_cats = [n for n in _ORDER if n in judged and n not in bad]
             out(f"    동일 : {', '.join(same_cats) if same_cats else '없음'}")
-            # 차이: 분류별로, 같은 자리는 폴더를 모아서
-            if not bad_cats:
-                out("    차이 : 없음")
-            else:
-                out("    차이 :")
-                for c, cat in CATEGORIES:
-                    if c not in bad_cats:
-                        continue
+
+            def show(title, inside):
+                cats = set().union(*[cats_of(rp, "diff", inside) for _v, rp in reports.values()]) if reports else set()
+                if not cats:
+                    if inside:
+                        out(f"    {title} : 없음")
+                    return
+                out(f"    {title} :")
+                for cat in [n for n in _ORDER if n in cats]:
                     grouped = {}
                     for f, (v, rp) in reports.items():
                         for code, where, st, note in rp.items:
-                            if st == "diff" and code[0] == c:
+                            if st == "diff" and _CAT.get(code, "기타 속성·메타데이터") == cat:
                                 grouped.setdefault(where, []).append((f, note))
-                    shown = 0
-                    for where, hits in grouped.items():
-                        if shown == per_cat:
+                    for n_shown, (where, hits) in enumerate(grouped.items()):
+                        if n_shown == per_cat:
                             out(f"      · {cat} — 그 밖 {len(grouped) - per_cat}곳 (--detail 로그 참고)")
                             break
                         notes = {n for _f, n in hits}
                         note = hits[0][1] if len(notes) == 1 else f"{hits[0][1]} 등 (폴더마다 값 다름)"
                         out(f"      · {cat} — {where}: {note}  [{_folders([f for f, _n in hits], others)}]")
-                        shown += 1
-            # 허용 오차 안
+
+            show("차이", True)
+            show("판정 외 차이", False)
             within = {}
             for f, (v, rp) in reports.items():
                 for code, where, st, note in rp.items:
                     if st == "within":
-                        within.setdefault(_CAT[code[0]], set()).add(f)
+                        within.setdefault(_CAT.get(code, "기타 속성·메타데이터"), set()).add(f)
             if within:
                 out("    오차 안: " + "; ".join(f"{cat} [{_folders(sorted(fs), others)}]"
-                                              for cat, fs in within.items()))
-            # 참고 (판정에 안 셈)
+                                              for cat, fs in sorted(within.items(), key=lambda x: _ORDER.index(x[0]))))
             notes = {}
             for f, (v, rp) in reports.items():
                 for code, where, text in rp.notes:
@@ -629,7 +647,7 @@ def run(root: str, tol: float = 1e-6, ref: str = None, max_lines: int = 30, out=
                     notes.setdefault(key, set()).add(f)
             if notes:
                 out("    참고 : " + "; ".join(f"{key} 다름 [{_folders(sorted(fs), others)}]"
-                                           for key, fs in notes.items()) + " — 형상과 무관, 판정에 안 셈")
+                                           for key, fs in notes.items()) + " — 데이터와 무관, 판정에 안 셈")
             for f, err in failed.items():
                 out(f"    실패 : {f} — {err}")
             summary.append((name, label, same_n, len(folders), diff_folders))
@@ -655,6 +673,8 @@ def main(argv=None) -> int:
     parser.add_argument("--log", default=None, help="결과를 이 파일에도 쓴다 (UTF-8)")
     parser.add_argument("--max-lines", type=int, default=30, help="상세 로그에서 항목별로 보여 줄 차이 줄 수 (기본 30)")
     parser.add_argument("--detail", default=None, help="줄 단위 상세 로그 파일 (UTF-8)")
+    parser.add_argument("--strict", action="store_true",
+                        help="머티리얼 값, 스테이지 설정, 기타 속성까지 판정에 넣는다 (기본: 계층 / 변환 / 메시 / primvar / 텍스처만)")
     args = parser.parse_args(argv)
     try:
         sys.stdout.reconfigure(encoding="utf-8")  # Windows 콘솔 한글
@@ -670,7 +690,7 @@ def main(argv=None) -> int:
 
     try:
         results = run(args.root, args.tol, args.ref, args.max_lines, out,
-                      detail=(lambda line: det.write(line + "\n")) if det else None)
+                      detail=(lambda line: det.write(line + "\n")) if det else None, strict=args.strict)
     finally:
         for f in (log, det):
             if f:
