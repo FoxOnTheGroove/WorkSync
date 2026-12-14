@@ -30,10 +30,11 @@ class SurfaceDummyUI:
                 with ui.HStack(height=0, spacing=4):
                     ui.Button("켜기", clicked_fn=self._on)
                     ui.Button("끄기", clicked_fn=self._off)
+                    ui.Button("get", clicked_fn=self._get)
                     ui.Button("표시 지움", clicked_fn=functools.partial(SurfaceService.select, None))
                 self._status = ui.Label("꺼짐", height=0, word_wrap=True, style={"color": STATUS_COLOR})
-                ui.Label("선택한 면: 왼쪽 칸에 이름, 좌표를 누르면 다시 선택 (좌표 = prim 위치 기준)", height=0,
-                         word_wrap=True)
+                ui.Label("면을 클릭하고 [get] 으로 저장. 왼쪽 칸에 이름, 좌표를 누르면 다시 선택 (좌표 = prim 위치 기준)",
+                         height=0, word_wrap=True)
                 with ui.ScrollingFrame():
                     self._list = ui.VStack(height=0, spacing=2)
         SurfaceService.add_listener(self._on_change)
@@ -45,6 +46,10 @@ class SurfaceDummyUI:
         ok = SurfaceService.on()
         self._status.text = ("켜짐: 뷰포트에서 면을 클릭하세요" if ok
                              else "켜지 못함: 호스트가 SurfaceService.bind(vph) 를 불렀는지 확인 (콘솔)")
+
+    def _get(self):
+        row = SurfaceService.get()
+        self._status.text = "저장함" if row else "저장할 면이 없음: 먼저 뷰포트에서 면을 클릭하세요"
 
     def _off(self):
         SurfaceService.off()

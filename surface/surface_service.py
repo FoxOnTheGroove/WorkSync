@@ -26,6 +26,11 @@ class SurfaceService:
     # -- 저장한 면 ------------------------------------------------------------------------------
 
     @classmethod
+    def get(cls):
+        """지금 표시 중인 면 (마지막 클릭) 을 저장 목록에 넣는다. 저장한 줄, 없으면 None"""
+        return instance().get()
+
+    @classmethod
     def saved(cls):
         """선택했던 면 목록 (오래된 순): [{"id", "label", "kind", "prim", "center"}].
         center = 중점에서 그 prim 의 월드 위치를 뺀 값 (월드 축)"""
@@ -55,7 +60,7 @@ class SurfaceService:
 
     @classmethod
     def add_listener(cls, fn):
-        """바뀔 때마다 fn(reason, face_id). reason: add / select / label / remove / missing"""
+        """바뀔 때마다 fn(reason, face_id). reason: pick (클릭, 저장 안 함) / add / select / label / remove / missing"""
         return instance().add_listener(fn)
 
     @classmethod

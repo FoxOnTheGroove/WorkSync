@@ -686,11 +686,25 @@ class Surface:
         except Exception as e:
             print(f"{TAG} face failed: {type(e).__name__}: {e}")
             return
-        rec = self._remember(face)
+        # 저장은 하지 않는다 (get 으로). 이미 저장한 면이면 그 줄을 고른 것으로
+        known = next((r for r in self._saved if self._same(r, face)), None)
+        if known is not None:
+            known.update(face)
+            face = dict(known)
+        self._selected = known["id"] if known is not None else None
+        self._show(face)
+        self._print(face)
+        self._notify("pick", self._selected)
+
+    def get(self):
+        """지금 표시 중인 면 (마지막 클릭) 을 저장 목록에 넣는다. 저장한 줄 {"id", "label", "kind", "prim", "center"},
+        표시 중인 면이 없으면 None. 이미 있는 면이면 그 줄"""
+        if self.last is None:
+            return None
+        rec = self._remember(dict(self.last))
         self._selected = rec["id"]
-        self._show(dict(rec))
-        self._print(rec)
         self._notify("select", rec["id"])
+        return next(r for r in self.saved() if r["id"] == rec["id"])
 
     @staticmethod
     def _text(rec) -> str:
@@ -717,9 +731,9 @@ class Surface:
         """선택한 면을 저장 목록에. 이미 있는 면이면 그 기록을 새 결과로 고친다"""
         for rec in self._saved:
             if self._same(rec, face):
-                rec.update(face)
+                rec.update({k: v for k, v in face.items() if k not in ("id", "label")})  # 이름은 그대로
                 return rec
-        rec = dict(face)
+        rec = {k: v for k, v in face.items() if k not in ("id", "label")}
         rec["id"] = str(self._next)  # 안쪽 id (보이지 않는다). 이름은 label (처음엔 빈칸)
         rec["label"] = ""
         self._next += 1
@@ -841,7 +855,7 @@ class Surface:
     # 알림 -------------------------------------------------------------------------------------
 
     def add_listener(self, fn) -> None:
-        """바뀔 때마다 fn(reason, face_id). reason: add / select / label / remove / missing"""
+        """바뀔 때마다 fn(reason, face_id). reason: pick (클릭, 저장 안 함) / add / select / label / remove / missing"""
         if fn not in self._listeners:
             self._listeners.append(fn)
 
