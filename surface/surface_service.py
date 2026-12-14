@@ -6,6 +6,8 @@ __all__ = ["SurfaceService"]
 class SurfaceService:
     """밖에서 부르는 API 표면"""
 
+    # -- 켜기 / 끄기 ----------------------------------------------------------------------------
+
     @classmethod
     def bind(cls, vph):
         """쓸 뷰포트 (호스트의 vph: viewport_api, ui_zstack) 를 기억한다. 켜지는 않는다"""
@@ -18,5 +20,39 @@ class SurfaceService:
 
     @classmethod
     def off(cls):
-        """끈다 (표시 지움, orbit 클릭 / Kit 선택 돌려줌)"""
+        """끈다 (표시 지움, orbit 클릭 / Kit 선택 돌려줌). 저장한 면은 그대로"""
         return instance().off()
+
+    # -- 저장한 면 ------------------------------------------------------------------------------
+
+    @classmethod
+    def saved(cls):
+        """선택했던 면 목록 (오래된 순): [{"id", "kind", "prim", "center"}]"""
+        return instance().saved()
+
+    @classmethod
+    def select(cls, face_id):
+        """저장한 면을 다시 찾아 표시한다 (None 이면 표시 지움). 못 찾으면 False"""
+        return instance().select(face_id)
+
+    @classmethod
+    def selected(cls):
+        """지금 표시 중인 저장 id. 없으면 None"""
+        return instance().selected()
+
+    @classmethod
+    def remove(cls, face_id):
+        """저장한 면 하나를 목록에서 뺀다"""
+        return instance().remove(face_id)
+
+    # -- 알림 -----------------------------------------------------------------------------------
+
+    @classmethod
+    def add_listener(cls, fn):
+        """바뀔 때마다 fn(reason, face_id). reason: add / select / remove / missing"""
+        return instance().add_listener(fn)
+
+    @classmethod
+    def remove_listener(cls, fn):
+        """알림을 끊는다"""
+        return instance().remove_listener(fn)

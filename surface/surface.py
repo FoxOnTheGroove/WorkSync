@@ -324,16 +324,19 @@ class MeshData:
         return best if best is not None else np.zeros((0, 3))
 
 
-def compute_face(data, M, hit, toward=None, up=(0.0, 1.0, 0.0)):
-    """맞힌 점의 면. data 가 None 이면 point. 반환 dict 는 아래 '결과' 형식 (prim / mesh_sig 는 호출 쪽이 채운다)"""
+def compute_face(data, M, hit, toward=None, up=(0.0, 1.0, 0.0), seed=None):
+    """맞힌 점의 면. data 가 None 이면 point. seed 를 주면 가장 가까운 다각형을 찾지 않고 그 다각형에서 묶는다
+    (다시 찾기). 반환 dict 는 아래 '결과' 형식 (prim / mesh_sig 는 호출 쪽이 채운다)"""
     np = _np()
     p = np.asarray(hit, dtype=np.float64)
     tw = _unit(np.asarray(toward, dtype=np.float64)) if toward is not None else None
     out = {"kind": "point", "face_key": None, "seed": None, "count": 0, "center": p, "normal": tw,
            "area": 0.0, "size": [0.0, 0.0], "outline": np.zeros((0, 3))}
     if data is not None:
-        seed = data.nearest_face(p, tw)
+        if seed is None or not (0 <= int(seed) < data.F) or not data.ok[int(seed)]:
+            seed = data.nearest_face(p, tw)
         if seed is not None:
+            seed = int(seed)
             faces = data.region(seed) if not data.deg[seed] else np.array([seed])
             n0 = data.fn[seed]
             sign = np.where(data.fn[faces] @ n0 >= 0.0, 1.0, -1.0)
@@ -522,9 +525,7 @@ class _View:
                 with sc.Transform(scale_to=sc.Space.SCREEN):
                     with sc.Transform(look_at=sc.Transform.LookAt.CAMERA):
                         with sc.Transform(transform=sc.Matrix44.get_translation_matrix(*LABEL_OFFSET, 0)):
-                            n = face["normal"]
-                            text = (f"{face['kind']}  ({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f})\n"
-                                    f"n ({n[0]:.3f}, {n[1]:.3f}, {n[2]:.3f})  A {face['area']:.4g}")
+                            text = f"({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f})"  # 중점 좌표만
                             sc.Label(text, color=color, size=LABEL_PX, alignment=ui.Alignment.LEFT_TOP)
 
     def destroy(self) -> None:
@@ -557,6 +558,10 @@ class Surface:
         self._bus_type = None
         self._vph = None        # bind 로 받은 뷰포트 (on() 을 인자 없이 부르면 이것)
         self.last = None        # 마지막 결과 (JSON 형식)
+        self._saved = []        # 선택했던 면 [{"id", 결과...}] (오래된 순)
+        self._next = 1          # 다음 id 번호
+        self._selected = None   # 지금 표시 중인 저장 id
+        self._listeners = []
 
     # 켜기 / 끄기 ----------------------------------------------------------------------------
 
@@ -610,6 +615,9 @@ class Surface:
             self._orbit_click(True)
         self._revoke()
         self._cache = {}
+        if self._selected is not None:  # 표시는 지웠다. 저장 목록은 그대로
+            self._selected = None
+            self._notify("select", None)
         print(f"{TAG} off")
         return True
 
@@ -676,6 +684,8 @@ class Surface:
     def _answered(self, view, args) -> None:
         if not args or not args[0]:
             self._show(None)
+            self._selected = None
+            self._notify("select", None)
             print(f"{TAG} empty space" if args else f"{TAG} no answer from the viewport")
             return
         path, hit = str(args[0]), [float(c) for c in args[1]]
@@ -684,10 +694,155 @@ class Surface:
         except Exception as e:
             print(f"{TAG} face failed: {type(e).__name__}: {e}")
             return
+        rec = self._remember(face)
+        self._selected = rec["id"]
         self._show(face)
         c = face["center"]
-        print(f"{TAG} {face['kind']} {path} key={face['face_key']} center=({c[0]:.4f}, {c[1]:.4f}, {c[2]:.4f}) "
-              f"area={face['area']:.6g} faces={face['count']}")
+        print(f"{TAG} {rec['id']} center=({c[0]:.4f}, {c[1]:.4f}, {c[2]:.4f})")
+        self._notify("select", rec["id"])
+
+    # 저장한 면 -------------------------------------------------------------------------------
+
+    @staticmethod
+    def _same(a, b) -> bool:
+        """같은 면인가: 같은 prim, 같은 메시 (서명), 같은 face_key. 메시가 아니면 맞힌 점이 같을 때"""
+        if a["prim"] != b["prim"] or a["kind"] != b["kind"]:
+            return False
+        if a["face_key"] is None:
+            return a["local_hit"] == b["local_hit"]
+        return a["face_key"] == b["face_key"] and (a.get("mesh_sig") or {}).get("hash") == \
+            (b.get("mesh_sig") or {}).get("hash")
+
+    def _remember(self, face) -> dict:
+        """선택한 면을 저장 목록에. 이미 있는 면이면 그 기록을 새 결과로 고친다"""
+        for rec in self._saved:
+            if self._same(rec, face):
+                rec.update(face)
+                return rec
+        rec = dict(face)
+        rec["id"] = f"face_{self._next}"
+        self._next += 1
+        self._saved.append(rec)
+        self._notify("add", rec["id"])
+        return rec
+
+    def saved(self) -> list:
+        """저장한 면 목록 (사본, 오래된 순): id, kind, prim, center"""
+        return [{"id": r["id"], "kind": r["kind"], "prim": r["prim"], "center": list(r["center"])}
+                for r in self._saved]
+
+    def selected(self):
+        return self._selected
+
+    def select(self, face_id) -> bool:
+        """저장한 면을 다시 찾아 표시한다. None 이면 표시를 지운다. 못 찾으면 False"""
+        if face_id is None:
+            self._selected = None
+            self._show(None)
+            self._notify("select", None)
+            return True
+        rec = next((r for r in self._saved if r["id"] == face_id), None)
+        if rec is None:
+            print(f"{TAG} select: no saved face {face_id}")
+            return False
+        try:
+            face = self.refind(rec)
+        except Exception as e:
+            print(f"{TAG} select {face_id} failed: {type(e).__name__}: {e}")
+            face = None
+        if face is None:
+            print(f"{TAG} {face_id}: face not found (prim gone or geometry changed)")
+            self._notify("missing", face_id)
+            return False
+        rec.update(face)  # 지금 자리 / 지금 메시 기준으로 (다음 다시 찾기가 빠른 길로)
+        self._ensure_views()
+        self._selected = face_id
+        self._show(face)
+        c = face["center"]
+        print(f"{TAG} {face_id} center=({c[0]:.4f}, {c[1]:.4f}, {c[2]:.4f})")
+        self._notify("select", face_id)
+        return True
+
+    def remove(self, face_id) -> bool:
+        before = len(self._saved)
+        self._saved = [r for r in self._saved if r["id"] != face_id]
+        if len(self._saved) == before:
+            return False
+        if self._selected == face_id:
+            self._selected = None
+            self._show(None)
+        self._notify("remove", face_id)
+        return True
+
+    def refind(self, rec):
+        """저장한 면을 지금 장면에서 다시 찾는다 (결과 형식, 못 찾으면 None).
+        메시가 그대로 (서명 같음) 면 seed 에서 다시 묶고 face_key 로 확인. 바뀌었으면 지역 좌표의 맞힌 점에서
+        다시 찾고, 지역 중심 / 법선이 저장값과 맞는지 본다. 물체를 옮겼으면 지금 자리로"""
+        import omni.usd
+        from pxr import Usd, UsdGeom
+        np = _np()
+        stage = omni.usd.get_context().get_stage()
+        prim = stage.GetPrimAtPath(rec["prim"]) if stage is not None else None
+        if prim is None or not prim.IsValid():
+            return None
+        time = Usd.TimeCode.Default()
+        M = matrix_np(UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(time)) \
+            if prim.IsA(UsdGeom.Xformable) else np.eye(4)
+        hit = _xf(M, np.asarray(rec["local_hit"], dtype=np.float64)[None])[0]
+        up = [0.0, 0.0, 1.0] if UsdGeom.GetStageUpAxis(stage) == UsdGeom.Tokens.z else [0.0, 1.0, 0.0]
+        data = self._mesh_data(stage, prim, M, time) if prim.IsA(UsdGeom.Mesh) else None
+        if (data is None) != (rec["face_key"] is None):
+            return None
+        same_mesh = data is not None and data.sig.get("hash") == (rec.get("mesh_sig") or {}).get("hash")
+        face = compute_face(data, M, hit, None, up, seed=rec["seed"] if same_mesh else None)
+        face = to_json(face)
+        if data is not None:
+            if same_mesh:
+                if face["face_key"] != rec["face_key"]:
+                    return None
+            else:  # 메시가 바뀌었다: 지역 중심 / 법선으로 같은 면인지 본다
+                tol = data.tol * 10.0
+                lc_old, lc_new = np.asarray(rec["local"]["center"]), np.asarray(face["local"]["center"])
+                n_old, n_new = np.asarray(rec["local"]["normal"]), np.asarray(face["local"]["normal"])
+                if float(np.linalg.norm(lc_old - lc_new)) > tol or abs(float(n_old @ n_new)) < math.cos(math.radians(5)):
+                    return None
+            # 법선은 저장할 때 방향 (카메라 쪽) 에 맞춘다
+            n_saved_world = _unit(np.asarray(rec["local"]["normal"]) @ np.linalg.inv(M[:3, :3]).T)
+            if n_saved_world is not None and float(np.asarray(face["normal"]) @ n_saved_world) < 0:
+                face["normal"] = [-c for c in face["normal"]]
+        face.update(prim=rec["prim"], hit=[float(c) for c in hit],
+                    mesh_sig=dict(data.sig) if data is not None else None,
+                    algo={"version": ALGO_VERSION, "angle_deg": ANGLE_DEG, "dist_tol": PLANE_TOL_RATIO})
+        return face
+
+    def _ensure_views(self) -> None:
+        """표시할 뷰포트 층이 없으면 (켜지 않았어도) bind 받은 뷰포트에 만든다 (클릭은 받지 않음)"""
+        if self._views or self._vph is None:
+            return
+        try:
+            api, frame = self._target(self._vph)
+        except Exception:
+            return
+        vid = str(getattr(api, "id", "") or id(api))
+        self._views[vid] = _View(self, api, frame)
+
+    # 알림 -------------------------------------------------------------------------------------
+
+    def add_listener(self, fn) -> None:
+        """바뀔 때마다 fn(reason, face_id). reason: add / select / remove / missing"""
+        if fn not in self._listeners:
+            self._listeners.append(fn)
+
+    def remove_listener(self, fn) -> None:
+        if fn in self._listeners:
+            self._listeners.remove(fn)
+
+    def _notify(self, reason: str, face_id=None) -> None:
+        for fn in list(self._listeners):
+            try:
+                fn(reason, face_id)
+            except Exception as e:
+                print(f"{TAG} listener failed: {type(e).__name__}: {e}")
 
     def _show(self, face) -> None:
         self.last = face
@@ -781,6 +936,7 @@ class Surface:
 
     def teardown(self) -> None:
         self.off()
+        self._listeners = []
 
 
 _ONE = None

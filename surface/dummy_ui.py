@@ -1,19 +1,26 @@
+import asyncio
+import functools
+
 import omni.ui as ui
 
 from .surface_service import SurfaceService
 
 WINDOW_TITLE = "Surface (test)"         # 시험 창 제목
-WINDOW_WIDE = 260                       # 시험 창 폭
-WINDOW_HIGH = 90                        # 시험 창 높이
+WINDOW_WIDE = 320                       # 시험 창 폭
+WINDOW_HIGH = 360                       # 시험 창 높이
 STATUS_COLOR = 0xFFB0B0B0               # 상태 글자색
+PICKED_COLOR = 0xFFFFF21A               # 지금 표시 중인 줄 글자색 (청록)
+ROW_COLOR = 0xFFDDDDDD                  # 다른 줄 글자색
 
 
 class SurfaceDummyUI:
-    """시험 창: 켜기 / 끄기 (SurfaceService 만 쓴다). 결과는 뷰포트 표시와 콘솔에"""
+    """시험 창: 켜기 / 끄기, 선택했던 면 목록 (누르면 다시 선택). SurfaceService 만 쓴다"""
 
     def __init__(self):
         self._window = None
         self._status = None
+        self._list = None
+        self._pending = False
 
     def build_ui(self):
         self._window = ui.Window(WINDOW_TITLE, width=WINDOW_WIDE, height=WINDOW_HIGH)
@@ -22,22 +29,76 @@ class SurfaceDummyUI:
                 with ui.HStack(height=0, spacing=4):
                     ui.Button("켜기", clicked_fn=self._on)
                     ui.Button("끄기", clicked_fn=self._off)
-                self._status = ui.Label("꺼짐", height=0, style={"color": STATUS_COLOR})
+                    ui.Button("표시 지움", clicked_fn=functools.partial(SurfaceService.select, None))
+                self._status = ui.Label("꺼짐", height=0, word_wrap=True, style={"color": STATUS_COLOR})
+                ui.Label("선택한 면 (누르면 다시 선택)", height=0)
+                with ui.ScrollingFrame():
+                    self._list = ui.VStack(height=0, spacing=2)
+        SurfaceService.add_listener(self._on_change)
+        self._rebuild()
+
+    # -- 버튼 -------------------------------------------------------------------------------------
 
     def _on(self):
         ok = SurfaceService.on()
-        self._status.text = ("켜짐: 뷰포트에서 면을 클릭하세요 (결과는 뷰포트와 콘솔)" if ok
+        self._status.text = ("켜짐: 뷰포트에서 면을 클릭하세요" if ok
                              else "켜지 못함: 호스트가 SurfaceService.bind(vph) 를 불렀는지 확인 (콘솔)")
 
     def _off(self):
         SurfaceService.off()
         self._status.text = "꺼짐"
 
+    def _pick(self, face_id):
+        if not SurfaceService.select(face_id):
+            self._status.text = f"{face_id}: 다시 찾지 못함 (prim 이 없거나 형상이 바뀜)"
+
+    def _remove(self, face_id):
+        SurfaceService.remove(face_id)
+
+    # -- 목록 -------------------------------------------------------------------------------------
+
+    def _on_change(self, reason, face_id=None):
+        if reason == "missing":
+            return
+        self._rebuild_later()  # 버튼 콜백 안에서 그 버튼을 지우지 않게 다음 루프에
+
+    def _rebuild_later(self):
+        if self._pending:
+            return
+        self._pending = True
+
+        def run():
+            self._pending = False
+            self._rebuild()
+
+        asyncio.get_event_loop().call_soon(run)
+
+    def _rebuild(self):
+        if self._list is None:
+            return
+        picked = SurfaceService.selected()
+        self._list.clear()
+        with self._list:
+            rows = SurfaceService.saved()
+            if not rows:
+                ui.Label("(없음)", height=0, style={"color": STATUS_COLOR})
+            for r in rows:
+                c = r["center"]
+                text = f"{r['id']}  ({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f})"
+                color = PICKED_COLOR if r["id"] == picked else ROW_COLOR
+                with ui.HStack(height=0, spacing=4):
+                    ui.Button(text, clicked_fn=functools.partial(self._pick, r["id"]),
+                              style={"color": color, "Button.Label": {"color": color}},
+                              tooltip=f"{r['prim']}  ({r['kind']})")
+                    ui.Button("x", width=24, clicked_fn=functools.partial(self._remove, r["id"]))
+
     def show(self, on: bool):
         if self._window is not None:
             self._window.visible = bool(on)
 
     def destroy(self):
+        SurfaceService.remove_listener(self._on_change)
         if self._window is not None:
             self._window.destroy()
             self._window = None
+        self._list = None
