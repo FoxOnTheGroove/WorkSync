@@ -525,7 +525,8 @@ class _View:
                 with sc.Transform(scale_to=sc.Space.SCREEN):
                     with sc.Transform(look_at=sc.Transform.LookAt.CAMERA):
                         with sc.Transform(transform=sc.Matrix44.get_translation_matrix(*LABEL_OFFSET, 0)):
-                            text = f"({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f})"  # 중점 좌표만
+                            text = Surface._text(face) if "rel_center" in face else \
+                                f"({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f})"  # 이름 (있으면) + 중점
                             sc.Label(text, color=color, size=LABEL_PX, alignment=ui.Alignment.LEFT_TOP)
 
     def destroy(self) -> None:
@@ -696,10 +697,19 @@ class Surface:
             return
         rec = self._remember(face)
         self._selected = rec["id"]
-        self._show(face)
-        c = face["center"]
-        print(f"{TAG} {rec['id']} center=({c[0]:.4f}, {c[1]:.4f}, {c[2]:.4f})")
+        self._show(dict(rec))
+        self._print(rec)
         self._notify("select", rec["id"])
+
+    @staticmethod
+    def _text(rec) -> str:
+        """표기: 이름 (있으면) + 중점 (prim 위치 기준, 월드 축)"""
+        c = rec["rel_center"]
+        xyz = f"({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f})"
+        return f"{rec['label']}  {xyz}" if rec.get("label") else xyz
+
+    def _print(self, rec) -> None:
+        print(f"{TAG} {self._text(rec)}")
 
     # 저장한 면 -------------------------------------------------------------------------------
 
@@ -720,16 +730,28 @@ class Surface:
                 rec.update(face)
                 return rec
         rec = dict(face)
-        rec["id"] = f"face_{self._next}"
+        rec["id"] = str(self._next)  # 안쪽 id (보이지 않는다). 이름은 label (처음엔 빈칸)
+        rec["label"] = ""
         self._next += 1
         self._saved.append(rec)
         self._notify("add", rec["id"])
         return rec
 
     def saved(self) -> list:
-        """저장한 면 목록 (사본, 오래된 순): id, kind, prim, center"""
-        return [{"id": r["id"], "kind": r["kind"], "prim": r["prim"], "center": list(r["center"])}
-                for r in self._saved]
+        """저장한 면 목록 (사본, 오래된 순): id, label, kind, prim, center (prim 위치 기준, 월드 축)"""
+        return [{"id": r["id"], "label": r["label"], "kind": r["kind"], "prim": r["prim"],
+                 "center": list(r["rel_center"])} for r in self._saved]
+
+    def set_label(self, face_id, label) -> bool:
+        """저장한 면의 이름 (key 처럼). 다시 선택하면 이름과 중점이 같이 나온다"""
+        rec = next((r for r in self._saved if r["id"] == face_id), None)
+        if rec is None or not isinstance(label, str):
+            return False
+        rec["label"] = label.strip()
+        if self._selected == face_id:
+            self._show(dict(rec))
+        self._notify("label", face_id)
+        return True
 
     def selected(self):
         return self._selected
@@ -751,15 +773,14 @@ class Surface:
             print(f"{TAG} select {face_id} failed: {type(e).__name__}: {e}")
             face = None
         if face is None:
-            print(f"{TAG} {face_id}: face not found (prim gone or geometry changed)")
+            print(f"{TAG} {rec.get('label') or '(이름 없음)'}: face not found (prim gone or geometry changed)")
             self._notify("missing", face_id)
             return False
-        rec.update(face)  # 지금 자리 / 지금 메시 기준으로 (다음 다시 찾기가 빠른 길로)
+        rec.update(face)  # 지금 자리 / 지금 메시 기준으로 (다음 다시 찾기가 빠른 길로). label 은 그대로
         self._ensure_views()
         self._selected = face_id
-        self._show(face)
-        c = face["center"]
-        print(f"{TAG} {face_id} center=({c[0]:.4f}, {c[1]:.4f}, {c[2]:.4f})")
+        self._show(dict(rec))
+        self._print(rec)
         self._notify("select", face_id)
         return True
 
@@ -810,7 +831,8 @@ class Surface:
             n_saved_world = _unit(np.asarray(rec["local"]["normal"]) @ np.linalg.inv(M[:3, :3]).T)
             if n_saved_world is not None and float(np.asarray(face["normal"]) @ n_saved_world) < 0:
                 face["normal"] = [-c for c in face["normal"]]
-        face.update(prim=rec["prim"], hit=[float(c) for c in hit],
+        face.update(prim=rec["prim"], hit=[float(c) for c in hit], origin=[float(c) for c in M[3, :3]],
+                    rel_center=[float(face["center"][i] - M[3, i]) for i in range(3)],
                     mesh_sig=dict(data.sig) if data is not None else None,
                     algo={"version": ALGO_VERSION, "angle_deg": ANGLE_DEG, "dist_tol": PLANE_TOL_RATIO})
         return face
@@ -829,7 +851,7 @@ class Surface:
     # 알림 -------------------------------------------------------------------------------------
 
     def add_listener(self, fn) -> None:
-        """바뀔 때마다 fn(reason, face_id). reason: add / select / remove / missing"""
+        """바뀔 때마다 fn(reason, face_id). reason: add / select / label / remove / missing"""
         if fn not in self._listeners:
             self._listeners.append(fn)
 
@@ -861,6 +883,7 @@ class Surface:
     def compute(self, path: str, hit, camera=None) -> dict:
         """그 prim 의 맞힌 점의 면 (JSON 형식). 결과:
         prim, kind (planar / polygon / point), face_key, seed, count, center, normal, area, size, outline,
+        origin (prim 의 월드 위치), rel_center (center - origin, 월드 축: 표기 / 저장에 쓰는 중점),
         hit, local_hit, local {center, normal}, mesh_sig {faces, points, hash}, algo {version, angle_deg, dist_tol}"""
         import omni.usd
         from pxr import Usd, UsdGeom
@@ -876,7 +899,8 @@ class Surface:
         toward = (np.asarray(camera) - np.asarray(hit)) if camera is not None else None
         up = [0.0, 0.0, 1.0] if UsdGeom.GetStageUpAxis(stage) == UsdGeom.Tokens.z else [0.0, 1.0, 0.0]
         face = to_json(compute_face(data, M, hit, toward, up))
-        face.update(prim=path, hit=[float(c) for c in hit],
+        face.update(prim=path, hit=[float(c) for c in hit], origin=[float(c) for c in M[3, :3]],
+                    rel_center=[float(face["center"][i] - M[3, i]) for i in range(3)],
                     mesh_sig=dict(data.sig) if data is not None else None,
                     algo={"version": ALGO_VERSION, "angle_deg": ANGLE_DEG, "dist_tol": PLANE_TOL_RATIO})
         return face

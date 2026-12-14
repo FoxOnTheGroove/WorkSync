@@ -27,8 +27,14 @@ class SurfaceService:
 
     @classmethod
     def saved(cls):
-        """선택했던 면 목록 (오래된 순): [{"id", "kind", "prim", "center"}]"""
+        """선택했던 면 목록 (오래된 순): [{"id", "label", "kind", "prim", "center"}].
+        center = 중점에서 그 prim 의 월드 위치를 뺀 값 (월드 축)"""
         return instance().saved()
+
+    @classmethod
+    def set_label(cls, face_id, label):
+        """저장한 면의 이름. 다시 선택하면 이름과 중점이 같이 나온다"""
+        return instance().set_label(face_id, label)
 
     @classmethod
     def select(cls, face_id):
@@ -49,7 +55,7 @@ class SurfaceService:
 
     @classmethod
     def add_listener(cls, fn):
-        """바뀔 때마다 fn(reason, face_id). reason: add / select / remove / missing"""
+        """바뀔 때마다 fn(reason, face_id). reason: add / select / label / remove / missing"""
         return instance().add_listener(fn)
 
     @classmethod
