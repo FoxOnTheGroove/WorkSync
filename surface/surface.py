@@ -270,6 +270,25 @@ class MeshData:
             frontier = nb
         return np.flatnonzero(seen)
 
+    def face_vertices(self, faces):
+        """다각형들의 정점 (월드, 중복 포함)"""
+        return self.world[self.fvi[_ranges(self.base[faces], self.counts[faces])]]
+
+    def neighbours(self, seed, rings: int):
+        """seed 에서 변으로 rings 겹까지 이웃 (seed 포함)"""
+        np = _np()
+        seen = np.zeros(self.F, dtype=bool)
+        seen[seed] = True
+        frontier = np.array([seed])
+        for _ in range(rings):
+            nb = self.adj[_ranges(self.indptr[frontier], self.indptr[frontier + 1] - self.indptr[frontier])]
+            nb = np.unique(nb[self.ok[nb] & ~seen[nb]])
+            if nb.size == 0:
+                break
+            seen[nb] = True
+            frontier = nb
+        return np.flatnonzero(seen)
+
     def outline(self, faces, sign):
         """영역의 가장 긴 경계 고리 (월드 점들). 없으면 빈 배열"""
         np = _np()
@@ -304,6 +323,129 @@ class MeshData:
         return best if best is not None else np.zeros((0, 3))
 
 
+def _fit_cylinder(data, faces):
+    """다각형들에 원통을 맞춘다: (축 위 한 점, 축 단위 방향, 반지름) 또는 None.
+    축 = 법선들이 가장 덜 퍼진 방향 (원통 옆면 법선은 모두 축에 수직), 단면 원 = 정점을 축에 수직인 평면에 투영해 맞춤"""
+    np = _np()
+    n = data.fn[faces] * np.sqrt(np.maximum(data.area[faces], 0.0))[:, None]
+    w, v = np.linalg.eigh(n.T @ n)
+    if w[2] <= 0 or w[1] < w[2] * 1e-3:  # 법선이 한 방향뿐 (평면) -> 원통 아님
+        return None
+    axis = v[:, 0]
+    _n, e1, e2 = plane_basis(axis, [0.0, 0.0, 1.0])
+    P = data.face_vertices(faces)
+    x, y = P @ e1, P @ e2
+    A = np.stack([x, y, np.ones_like(x)], axis=1)
+    sol, *_ = np.linalg.lstsq(A, -(x * x + y * y), rcond=None)
+    cx, cy = -sol[0] / 2.0, -sol[1] / 2.0
+    r2 = cx * cx + cy * cy - sol[2]
+    if not r2 > 0:
+        return None
+    point = e1 * cx + e2 * cy  # 축 위 한 점 (축 방향 성분 0)
+    return point, axis, float(math.sqrt(r2))
+
+
+def _axis_dist(P, point, axis):
+    np = _np()
+    d = P - point
+    return np.linalg.norm(d - np.outer(d @ axis, axis), axis=1)
+
+
+def cylinder_region(data, seed):
+    """seed 가 원통 옆면이면 그 옆면 전체 (다각형 번호들), 축 위 한 점, 축 방향, 반지름. 아니면 None.
+    이웃 몇 겹으로 원통을 맞추고, 법선이 축에 수직이고 모든 정점이 반지름 위인 다각형만 변으로 이어 넓힌다.
+    넓힌 뒤 다시 맞춰 한 번 더 넓힌다"""
+    np = _np()
+    near = data.neighbours(seed, CYL_SEED_RINGS)
+    near = near[~data.deg[near]]
+    # 처음 맞출 때는 시작 다각형과 완만하게 이어지는 이웃만 (꺾인 뚜껑, 옆 평면은 빼야 축이 바로 선다)
+    near = near[np.abs(data.fn[near] @ data.fn[seed]) >= math.cos(math.radians(CYL_SEED_MAX_DEG))]
+    if len(near) < CYL_MIN_FACES:
+        return None
+    fit = _fit_cylinder(data, near)
+    if fit is None:
+        return None
+    sin_tol = math.sin(math.radians(CYL_AXIS_DEG))
+    faces = None
+    for _round in range(2):
+        point, axis, r = fit
+        tol = max(data.tol * 10.0, r * CYL_TOL_RATIO)
+        radial = data.cen[seed] - point
+        radial -= axis * float(radial @ axis)
+        side = 1.0 if float(data.fn[seed] @ radial) >= 0 else -1.0  # 바깥 (기둥) / 안쪽 (구멍)
+
+        def fits(cand):
+            ok = data.ok[cand] & ~data.deg[cand] & (np.abs(data.fn[cand] @ axis) <= sin_tol)
+            idx = np.flatnonzero(ok)
+            if idx.size:
+                c = cand[idx]
+                rad = data.cen[c] - point
+                rad -= np.outer(rad @ axis, axis)
+                ok[idx] &= ((data.fn[c] * rad).sum(1) * side) > 0
+                idx = np.flatnonzero(ok)
+            if idx.size:  # 모든 정점이 반지름 위
+                c = cand[idx]
+                pos = _ranges(data.base[c], data.counts[c])
+                own = np.repeat(np.arange(len(c)), data.counts[c])
+                err = np.abs(_axis_dist(data.world[data.fvi[pos]], point, axis) - r)
+                worst = np.zeros(len(c))
+                np.maximum.at(worst, own, err)
+                ok[idx] &= worst <= tol
+            return ok
+
+        if not fits(np.array([seed]))[0]:
+            return None
+        seen = np.zeros(data.F, dtype=bool)
+        seen[seed] = True
+        frontier = np.array([seed])
+        while frontier.size:
+            nb = data.adj[_ranges(data.indptr[frontier], data.indptr[frontier + 1] - data.indptr[frontier])]
+            nb = np.unique(nb[~seen[nb]])
+            nb = nb[fits(nb)] if nb.size else nb
+            seen[nb] = True
+            frontier = nb
+        faces = np.flatnonzero(seen)
+        if len(faces) < CYL_MIN_FACES:
+            return None
+        refit = _fit_cylinder(data, faces)
+        if refit is None:
+            break
+        fit = refit
+    point, axis, r = fit
+    return faces, point, axis, r
+
+
+def _cylinder_face(data, seed, faces, point, axis, r, hit, tw) -> dict:
+    """원통 옆면 결과. 중점 = 축 위, 옆면 높이의 가운데 (원통 안쪽)"""
+    np = _np()
+    P = data.face_vertices(faces)
+    t = (P - point) @ axis
+    t0, t1 = float(t.min()), float(t.max())
+    a0, a1 = point + axis * t0, point + axis * t1
+    center = (a0 + a1) / 2.0
+    radial = hit - point
+    radial -= axis * float(radial @ axis)
+    n = _unit(radial)  # 맞힌 쪽 바깥 방향
+    if n is None:
+        n = data.fn[seed]
+    if tw is not None and float(n @ tw) < 0:
+        n = -n
+    # 감싸는 각: 정점 각도의 가장 큰 빈틈을 뺀 나머지
+    _n, e1, e2 = plane_basis(axis, [0.0, 0.0, 1.0])
+    ang = np.sort(np.degrees(np.arctan2((P - point) @ e2, (P - point) @ e1)) % 360.0)
+    ang = np.unique(np.round(ang, 6))
+    gaps = np.diff(np.concatenate([ang, [ang[0] + 360.0]])) if len(ang) else np.zeros(1)
+    # 가장 큰 빈틈이 보통 간격 정도면 한 바퀴 (조각 사이 간격일 뿐)
+    full = len(gaps) > 2 and gaps.max() <= 2.5 * float(np.median(gaps))
+    arc = 360.0 if full else float(360.0 - gaps.max())
+    sign = np.ones(len(faces))
+    ring = _decimate(_simplify_ring(data.outline(faces, sign)))
+    return {"kind": "cylinder", "face_key": int(faces.min()), "seed": int(seed), "count": int(len(faces)),
+            "center": center, "normal": n, "area": float(data.area[faces].sum()),
+            "size": [2.0 * r, t1 - t0], "outline": ring, "axis": axis, "radius": r,
+            "length": t1 - t0, "arc_deg": arc, "axis_start": a0, "axis_end": a1}
+
+
 def compute_face(data, M, hit, toward=None, up=(0.0, 1.0, 0.0), seed=None):
     """맞힌 점의 면. data 가 None 이면 point. seed 를 주면 가장 가까운 다각형을 찾지 않고 그 다각형에서 묶는다
     (다시 찾기). 반환 dict 는 아래 '결과' 형식 (prim / mesh_sig 는 호출 쪽이 채운다)"""
@@ -318,6 +460,11 @@ def compute_face(data, M, hit, toward=None, up=(0.0, 1.0, 0.0), seed=None):
         if seed is not None:
             seed = int(seed)
             faces = data.region(seed) if not data.deg[seed] else np.array([seed])
+            cyl = cylinder_region(data, seed) if len(faces) == 1 and CYLINDER else None
+            if cyl is not None:
+                out.update(_cylinder_face(data, seed, *cyl, p, tw))
+                faces = None
+        if seed is not None and faces is not None:
             n0 = data.fn[seed]
             sign = np.where(data.fn[faces] @ n0 >= 0.0, 1.0, -1.0)
             area = data.area[faces]
@@ -339,6 +486,8 @@ def compute_face(data, M, hit, toward=None, up=(0.0, 1.0, 0.0), seed=None):
             out.update(kind="planar" if len(faces) > 1 else "polygon", face_key=int(faces.min()),
                        seed=int(seed), count=int(len(faces)), center=center, normal=n, area=total,
                        size=size, outline=ring)
+    out.setdefault("axis_start", None)
+    out.setdefault("axis_end", None)
     if out["normal"] is None:
         out["normal"] = np.array([0.0, 0.0, 1.0])
     # 지역 좌표 (물체를 옮겨도 다시 찾을 수 있게)
@@ -355,8 +504,12 @@ def to_json(face) -> dict:
         return [float(c) for c in v] if v is not None else None
 
     out = dict(face)
-    for k in ("center", "normal", "local_hit"):
-        out[k] = lst(out.get(k))
+    for k in ("center", "normal", "local_hit", "axis", "axis_start", "axis_end"):
+        if k in out:
+            out[k] = lst(out.get(k))
+    for k in ("radius", "length", "arc_deg"):
+        if k in out:
+            out[k] = float(out[k])
     out["outline"] = [lst(p) for p in out.get("outline", [])]
     out["local"] = {k: lst(v) for k, v in out.get("local", {}).items()}
     return out
@@ -504,6 +657,9 @@ class _View:
             for i in range(len(ring)):
                 sc.Line([float(c) for c in ring[i]], [float(c) for c in ring[(i + 1) % len(ring)]],
                         color=line_color, thickness=OUTLINE_PX)
+            if face.get("axis_start") is not None and face.get("axis_end") is not None:  # 원통: 축 선분
+                sc.Line([float(v) for v in face["axis_start"]], [float(v) for v in face["axis_end"]],
+                        color=ui.color(*AXIS_COLOR), thickness=AXIS_PX)
             c = [float(v) for v in face["center"]]
             sc.Points([c], colors=[list(CENTER_COLOR)], sizes=[CENTER_PX])
             text = Surface._text(face) if "rel_center" in face else _xyz(c)
