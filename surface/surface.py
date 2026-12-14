@@ -17,27 +17,7 @@ import asyncio
 import hashlib
 import math
 
-# -- 상수 ----------------------------------------------------------------------------------
-
-TAG = "[surface]"                       # 콘솔 로그 머리말
-NAME = "surface"                        # 제스처, 쿼리 이름 앞머리
-ALGO_VERSION = 1                        # 면 묶기 규칙 판. 규칙이 바뀌면 올린다 (face_key 가 달라질 수 있어서)
-ANGLE_DEG = 1.0                         # 같은 면으로 보는 법선 차이 (도)
-PLANE_TOL_RATIO = 1e-4                  # 같은 평면 거리 허용 = 메시 월드 bbox 대각선 x 이 값
-WELD_RATIO = 1e-7                       # 같은 위치 정점으로 보는 거리 = bbox 대각선 x 이 값
-MAX_OUTLINE = 256                       # 외곽선 최대 점 수 (넘으면 고르게 솎는다)
-CACHE_SIZE = 8                          # 메시 데이터 캐시 개수 (오래된 것부터 버린다)
-TRI_CHUNK = 1 << 20                     # 가장 가까운 다각형을 찾을 때 한 번에 보는 삼각형 수
-PICK_TIMEOUT_S = 5.0                    # 뷰포트 쿼리 답을 기다리는 시간 (초)
-CLICK_SLOP_NDC = 0.01                   # 누른 자리에서 이만큼 (NDC) 넘게 움직이고 떼면 클릭이 아니다
-CLICK_PRIORITY = 2000                   # 클릭 제스처 우선순위
-ORBIT_CLICK_EVENT = "hyview_eqp_orbit_extension:gesture:click_enable"  # orbit 클릭 끄기 / 돌려주기 (메시지 버스)
-ORBIT_FEATURE = "surface"               # 그 payload 의 feature
-MARK_COLOR = (0.1, 0.95, 1.0, 1.0)      # 표시 색 (rgba)
-OUTLINE_PX = 3.0                        # 외곽선 두께
-CENTER_PX = 12.0                        # 중심 점 크기
-LABEL_PX = 15.0                         # 정보 글자 크기
-LABEL_OFFSET = (14.0, -14.0)            # 정보 글자 자리 (중심에서 화면 px)
+from .surface_constant import *  # noqa: F401,F403  (색, 글자 크기, 허용값 등은 surface_constant.py 에서)
 
 
 # -- 작은 계산 ---------------------------------------------------------------------------------
@@ -385,6 +365,11 @@ def to_json(face) -> dict:
 # -- Kit: 뷰포트 층 -----------------------------------------------------------------------------
 
 
+def _xyz(c) -> str:
+    d = COORD_DECIMALS
+    return f"({c[0]:.{d}f}, {c[1]:.{d}f}, {c[2]:.{d}f})"
+
+
 def _later(fn) -> None:
     def run():
         try:
@@ -508,26 +493,32 @@ class _View:
         _later(lambda: self.owner._pick(self, ndc))
 
     def show(self, face) -> None:
-        """결과 표시: 외곽선, 중심 점, 정보 글자"""
+        """결과 표시: 외곽선, 중심 점, 글자 (이름 + 중점). 색, 크기는 surface_constant"""
         sc, ui = self.sc, self.ui
         self.mark_root.clear()
         if face is None:
             return
-        color = ui.color(*MARK_COLOR)
         with self.mark_root:
             ring = face["outline"]
+            line_color = ui.color(*OUTLINE_COLOR)
             for i in range(len(ring)):
                 sc.Line([float(c) for c in ring[i]], [float(c) for c in ring[(i + 1) % len(ring)]],
-                        color=color, thickness=OUTLINE_PX)
+                        color=line_color, thickness=OUTLINE_PX)
             c = [float(v) for v in face["center"]]
-            sc.Points([c], colors=[list(MARK_COLOR)], sizes=[CENTER_PX])
+            sc.Points([c], colors=[list(CENTER_COLOR)], sizes=[CENTER_PX])
+            text = Surface._text(face) if "rel_center" in face else _xyz(c)
             with sc.Transform(transform=sc.Matrix44.get_translation_matrix(*c)):
                 with sc.Transform(scale_to=sc.Space.SCREEN):
                     with sc.Transform(look_at=sc.Transform.LookAt.CAMERA):
                         with sc.Transform(transform=sc.Matrix44.get_translation_matrix(*LABEL_OFFSET, 0)):
-                            text = Surface._text(face) if "rel_center" in face else \
-                                f"({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f})"  # 이름 (있으면) + 중점
-                            sc.Label(text, color=color, size=LABEL_PX, alignment=ui.Alignment.LEFT_TOP)
+                            if LABEL_BG_COLOR[3] > 0:
+                                w = len(text) * LABEL_PX * LABEL_CHAR_EM + 2 * LABEL_PAD_PX
+                                h = LABEL_PX * 1.5 + 2 * LABEL_PAD_PX
+                                with sc.Transform(transform=sc.Matrix44.get_translation_matrix(
+                                        w / 2 - LABEL_PAD_PX, -h / 2 + LABEL_PAD_PX, -1)):
+                                    sc.Rectangle(w, h, color=ui.color(*LABEL_BG_COLOR))
+                            sc.Label(text, color=ui.color(*LABEL_COLOR), size=LABEL_PX,
+                                     alignment=ui.Alignment.LEFT_TOP)
 
     def destroy(self) -> None:
         self.arm(False)
@@ -704,8 +695,7 @@ class Surface:
     @staticmethod
     def _text(rec) -> str:
         """표기: 이름 (있으면) + 중점 (prim 위치 기준, 월드 축)"""
-        c = rec["rel_center"]
-        xyz = f"({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f})"
+        xyz = _xyz(rec["rel_center"])
         return f"{rec['label']}  {xyz}" if rec.get("label") else xyz
 
     def _print(self, rec) -> None:
@@ -822,10 +812,10 @@ class Surface:
                 if face["face_key"] != rec["face_key"]:
                     return None
             else:  # 메시가 바뀌었다: 지역 중심 / 법선으로 같은 면인지 본다
-                tol = data.tol * 10.0
+                tol = data.tol * REFIND_TOL_SCALE
                 lc_old, lc_new = np.asarray(rec["local"]["center"]), np.asarray(face["local"]["center"])
                 n_old, n_new = np.asarray(rec["local"]["normal"]), np.asarray(face["local"]["normal"])
-                if float(np.linalg.norm(lc_old - lc_new)) > tol or abs(float(n_old @ n_new)) < math.cos(math.radians(5)):
+                if float(np.linalg.norm(lc_old - lc_new)) > tol or abs(float(n_old @ n_new)) < math.cos(math.radians(REFIND_ANGLE_DEG)):
                     return None
             # 법선은 저장할 때 방향 (카메라 쪽) 에 맞춘다
             n_saved_world = _unit(np.asarray(rec["local"]["normal"]) @ np.linalg.inv(M[:3, :3]).T)
