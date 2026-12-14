@@ -7,8 +7,11 @@ NAME = "surface"                        # 제스처, 쿼리 이름 앞머리
 
 OUTLINE_COLOR = (1.0, 0.15, 0.85, 1.0)  # 외곽선 색 (rgba). 마젠타: 회색 CAD 모델 위에서 잘 보이고 모델에 잘 안 쓰는 색
 OUTLINE_PX = 3.0                        # 외곽선 두께 (px)
-CENTER_COLOR = (1.0, 0.15, 0.85, 1.0)   # 중심 점 색 (rgba)
-CENTER_PX = 12.0                        # 중심 점 크기 (px)
+CENTER_COLOR = (1.0, 0.15, 0.85, 1.0)   # 중심 원 색 (rgba)
+CENTER_PX = 12.0                        # 중심 원 지름 (px)
+CENTER_BORDER_COLOR = (1.0, 1.0, 1.0, 1.0)  # 중심 원 테두리 색 (rgba)
+CENTER_BORDER_PX = 1.5                  # 중심 원 테두리 두께 (px). 0 이면 테두리 없음
+CENTER_SEGMENTS = 32                    # 중심 원을 그리는 조각 수
 LABEL_COLOR = (1.0, 1.0, 1.0, 1.0)      # 글자색 (rgba). 이름 + 중점 좌표
 LABEL_PX = 16.0                         # 글자 크기 (px)
 LABEL_BG_COLOR = (0.55, 0.0, 0.45, 0.85)  # 글자 바탕색 (rgba). 밝은 면 위에서도 읽히게. 알파 0 이면 바탕 없음

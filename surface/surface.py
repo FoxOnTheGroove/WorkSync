@@ -505,11 +505,15 @@ class _View:
                 sc.Line([float(c) for c in ring[i]], [float(c) for c in ring[(i + 1) % len(ring)]],
                         color=line_color, thickness=OUTLINE_PX)
             c = [float(v) for v in face["center"]]
-            sc.Points([c], colors=[list(CENTER_COLOR)], sizes=[CENTER_PX])
             text = Surface._text(face) if "rel_center" in face else _xyz(c)
             with sc.Transform(transform=sc.Matrix44.get_translation_matrix(*c)):
                 with sc.Transform(scale_to=sc.Space.SCREEN):
                     with sc.Transform(look_at=sc.Transform.LookAt.CAMERA):
+                        # 중점: 화면을 보는 원 (크기는 화면 px 고정). 테두리로 밝은 면 위에서도 보이게
+                        sc.Arc(CENTER_PX / 2.0, color=ui.color(*CENTER_COLOR), tesselation=CENTER_SEGMENTS)
+                        if CENTER_BORDER_PX > 0:
+                            sc.Arc(CENTER_PX / 2.0, color=ui.color(*CENTER_BORDER_COLOR), wireframe=True,
+                                   thickness=CENTER_BORDER_PX, tesselation=CENTER_SEGMENTS)
                         with sc.Transform(transform=sc.Matrix44.get_translation_matrix(*LABEL_OFFSET, 0)):
                             if LABEL_BG_COLOR[3] > 0:
                                 w = len(text) * LABEL_PX * LABEL_CHAR_EM + 2 * LABEL_PAD_PX
