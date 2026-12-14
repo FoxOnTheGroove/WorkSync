@@ -344,8 +344,16 @@ def compute_face(data, M, hit, toward=None, up=(0.0, 1.0, 0.0), seed=None):
     # 지역 좌표 (물체를 옮겨도 다시 찾을 수 있게)
     Minv = np.linalg.inv(M)
     out["local_hit"] = _xf(Minv, p[None])[0]
+    # 기준점: face_key 다각형의 중심 (클릭 자리와 상관없이 같은 면이면 같은 점, 늘 그 면 위). 메시가 아니면 맞힌 점
+    anchor = data.cen[out["face_key"]] if out["face_key"] is not None else p
+    # key 법선: 카메라 쪽이 아니라 face_key 다각형의 감김 방향으로 (어느 쪽에서 찍어도 같은 key)
+    kn = np.asarray(out["normal"], dtype=np.float64)
+    if out["face_key"] is not None and float(kn @ data.fn[out["face_key"]]) < 0:
+        kn = -kn
     out["local"] = {"center": _xf(Minv, np.asarray(out["center"])[None])[0],
-                    "normal": _unit(np.asarray(out["normal"]) @ M[:3, :3].T)}
+                    "normal": _unit(np.asarray(out["normal"]) @ M[:3, :3].T),
+                    "key_normal": _unit(kn @ M[:3, :3].T),
+                    "anchor": _xf(Minv, np.asarray(anchor)[None])[0]}
     return out
 
 
@@ -746,9 +754,10 @@ class Surface:
         return rec
 
     def saved(self) -> list:
-        """저장한 면 목록 (사본, 오래된 순): id, label, kind, prim, center (prim 위치 기준, 월드 축)"""
+        """저장한 면 목록 (사본, 오래된 순): id, label, kind, prim, center (prim 위치 기준, 월드 축),
+        key (surface key: 밖에 저장해 두었다가 select_key 로 다시 찾는다)"""
         return [{"id": r["id"], "label": r["label"], "kind": r["kind"], "prim": r["prim"],
-                 "center": list(r["rel_center"])} for r in self._saved]
+                 "center": list(r["rel_center"]), "key": self.surface_key_of(r)} for r in self._saved]
 
     def set_label(self, face_id, label) -> bool:
         """저장한 면의 이름 (key 처럼). 다시 선택하면 이름과 중점이 같이 나온다"""
@@ -803,47 +812,95 @@ class Surface:
         self._notify("remove", face_id)
         return True
 
+    @staticmethod
+    def surface_key_of(rec) -> dict:
+        """surface key: 이것만으로 Kit 이 그 표면을 다시 찾는다. 같은 표면이면 (어디를 클릭했든) 같은 값.
+        prim, kind, face_key (면 안 가장 작은 다각형 번호), mesh_hash, 지역 좌표의 anchor (face_key 다각형 중심) /
+        center / normal, algo (묶기 규칙 판)"""
+        def r(v):
+            return [round(float(c), KEY_DECIMALS) for c in v] if v is not None else None
+
+        return {"prim": rec["prim"], "kind": rec["kind"], "face_key": rec["face_key"],
+                "mesh_hash": (rec.get("mesh_sig") or {}).get("hash"),
+                "anchor": r(rec["local"].get("anchor")), "center": r(rec["local"]["center"]),
+                "normal": r(rec["local"].get("key_normal") or rec["local"]["normal"]), "algo": ALGO_VERSION}
+
     def refind(self, rec):
-        """저장한 면을 지금 장면에서 다시 찾는다 (결과 형식, 못 찾으면 None).
-        메시가 그대로 (서명 같음) 면 seed 에서 다시 묶고 face_key 로 확인. 바뀌었으면 지역 좌표의 맞힌 점에서
-        다시 찾고, 지역 중심 / 법선이 저장값과 맞는지 본다. 물체를 옮겼으면 지금 자리로"""
+        """저장한 면을 지금 장면에서 다시 찾는다 (결과 형식, 못 찾으면 None)"""
+        return self.find_key(self.surface_key_of(rec))
+
+    def find_key(self, key):
+        """surface key 로 지금 장면에서 표면을 찾는다 (결과 형식, 못 찾으면 None).
+        메시가 그대로 (해시 같음, 규칙 판 같음) 면 face_key 다각형에서 다시 묶고 face_key 로 확인.
+        바뀌었으면 anchor 에서 가장 가까운 다각형으로 다시 묶고, 지역 중심 / 법선이 key 값과 맞는지 본다.
+        물체를 옮겼으면 지금 자리로"""
         import omni.usd
         from pxr import Usd, UsdGeom
         np = _np()
+        try:
+            path, anchor_l = str(key["prim"]), np.asarray(key["anchor"], dtype=np.float64)
+            face_key = key.get("face_key")
+        except Exception:
+            return None
         stage = omni.usd.get_context().get_stage()
-        prim = stage.GetPrimAtPath(rec["prim"]) if stage is not None else None
+        prim = stage.GetPrimAtPath(path) if stage is not None else None
         if prim is None or not prim.IsValid():
             return None
         time = Usd.TimeCode.Default()
         M = matrix_np(UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(time)) \
             if prim.IsA(UsdGeom.Xformable) else np.eye(4)
-        hit = _xf(M, np.asarray(rec["local_hit"], dtype=np.float64)[None])[0]
+        hit = _xf(M, anchor_l[None])[0]
         up = [0.0, 0.0, 1.0] if UsdGeom.GetStageUpAxis(stage) == UsdGeom.Tokens.z else [0.0, 1.0, 0.0]
         data = self._mesh_data(stage, prim, M, time) if prim.IsA(UsdGeom.Mesh) else None
-        if (data is None) != (rec["face_key"] is None):
+        if (data is None) != (face_key is None):
             return None
-        same_mesh = data is not None and data.sig.get("hash") == (rec.get("mesh_sig") or {}).get("hash")
-        face = compute_face(data, M, hit, None, up, seed=rec["seed"] if same_mesh else None)
-        face = to_json(face)
+        same_mesh = data is not None and data.sig.get("hash") == key.get("mesh_hash") and \
+            key.get("algo") == ALGO_VERSION
+        face = to_json(compute_face(data, M, hit, None, up, seed=face_key if same_mesh else None))
         if data is not None:
             if same_mesh:
-                if face["face_key"] != rec["face_key"]:
+                if face["face_key"] != face_key:
                     return None
-            else:  # 메시가 바뀌었다: 지역 중심 / 법선으로 같은 면인지 본다
+            else:  # 메시나 규칙이 바뀌었다: 지역 중심 / 법선으로 같은 면인지 본다
                 tol = data.tol * REFIND_TOL_SCALE
-                lc_old, lc_new = np.asarray(rec["local"]["center"]), np.asarray(face["local"]["center"])
-                n_old, n_new = np.asarray(rec["local"]["normal"]), np.asarray(face["local"]["normal"])
-                if float(np.linalg.norm(lc_old - lc_new)) > tol or abs(float(n_old @ n_new)) < math.cos(math.radians(REFIND_ANGLE_DEG)):
+                lc_old, lc_new = np.asarray(key["center"]), np.asarray(face["local"]["center"])
+                n_old, n_new = np.asarray(key["normal"]), np.asarray(face["local"]["normal"])
+                if float(np.linalg.norm(lc_old - lc_new)) > tol or \
+                        abs(float(n_old @ n_new)) < math.cos(math.radians(REFIND_ANGLE_DEG)):
                     return None
-            # 법선은 저장할 때 방향 (카메라 쪽) 에 맞춘다
-            n_saved_world = _unit(np.asarray(rec["local"]["normal"]) @ np.linalg.inv(M[:3, :3]).T)
-            if n_saved_world is not None and float(np.asarray(face["normal"]) @ n_saved_world) < 0:
+            # 법선은 key 의 방향 (처음 찍을 때 카메라 쪽) 에 맞춘다
+            n_key_world = _unit(np.asarray(key["normal"], dtype=np.float64) @ np.linalg.inv(M[:3, :3]).T)
+            if n_key_world is not None and float(np.asarray(face["normal"]) @ n_key_world) < 0:
                 face["normal"] = [-c for c in face["normal"]]
-        face.update(prim=rec["prim"], hit=[float(c) for c in hit], origin=[float(c) for c in M[3, :3]],
+                face["local"]["normal"] = [-c for c in face["local"]["normal"]]
+        face.update(prim=path, hit=[float(c) for c in hit], origin=[float(c) for c in M[3, :3]],
                     rel_center=[float(face["center"][i] - M[3, i]) for i in range(3)],
                     mesh_sig=dict(data.sig) if data is not None else None,
                     algo={"version": ALGO_VERSION, "angle_deg": ANGLE_DEG, "dist_tol": PLANE_TOL_RATIO})
         return face
+
+    def select_key(self, key) -> bool:
+        """밖 (웹 등) 에서 받은 surface key 로 그 표면을 찾아 표시한다. 저장한 표면이면 그 줄을 고르고,
+        아니면 표시만 한다 ([get] 으로 저장할 수 있게). 못 찾으면 False"""
+        try:
+            face = self.find_key(key)
+        except Exception as e:
+            print(f"{TAG} select_key failed: {type(e).__name__}: {e}")
+            face = None
+        if face is None:
+            print(f"{TAG} surface key not found: {key.get('prim') if isinstance(key, dict) else key}")
+            self._notify("missing", None)
+            return False
+        known = next((r for r in self._saved if self._same(r, face)), None)
+        if known is not None:
+            known.update({k: v for k, v in face.items() if k not in ("id", "label")})
+            face = dict(known)
+        self._ensure_views()
+        self._selected = known["id"] if known is not None else None
+        self._show(face)
+        self._print(face)
+        self._notify("select" if known is not None else "pick", self._selected)
+        return True
 
     def _ensure_views(self) -> None:
         """표시할 뷰포트 층이 없으면 (켜지 않았어도) bind 받은 뷰포트에 만든다 (클릭은 받지 않음)"""

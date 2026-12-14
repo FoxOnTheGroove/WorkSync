@@ -32,7 +32,7 @@ class SurfaceService:
 
     @classmethod
     def saved(cls):
-        """선택했던 면 목록 (오래된 순): [{"id", "label", "kind", "prim", "center"}].
+        """선택했던 면 목록 (오래된 순): [{"id", "label", "kind", "prim", "center", "key"}].
         center = 중점에서 그 prim 의 월드 위치를 뺀 값 (월드 축)"""
         return instance().saved()
 
@@ -50,6 +50,17 @@ class SurfaceService:
     def selected(cls):
         """지금 표시 중인 저장 id. 없으면 None"""
         return instance().selected()
+
+    @classmethod
+    def surface_key(cls, face_id):
+        """저장한 면의 surface key (밖에 저장해 두는 값. 같은 표면이면 같다). 없으면 None"""
+        row = next((r for r in instance().saved() if r["id"] == face_id), None)
+        return row["key"] if row else None
+
+    @classmethod
+    def select_key(cls, key):
+        """surface key 로 표면을 찾아 표시한다 (Kit 을 다시 켰어도). 저장한 표면이면 그 줄을 고른다. 못 찾으면 False"""
+        return instance().select_key(key)
 
     @classmethod
     def remove(cls, face_id):
