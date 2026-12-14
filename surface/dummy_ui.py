@@ -26,7 +26,8 @@ class SurfaceDummyUI:
 
     def _on(self):
         ok = SurfaceService.on()
-        self._status.text = "켜짐: 뷰포트에서 면을 클릭하세요 (결과는 뷰포트와 콘솔)" if ok else "켜지 못함 (콘솔 확인)"
+        self._status.text = ("켜짐: 뷰포트에서 면을 클릭하세요 (결과는 뷰포트와 콘솔)" if ok
+                             else "켜지 못함: 호스트가 SurfaceService.bind(vph) 를 불렀는지 확인 (콘솔)")
 
     def _off(self):
         SurfaceService.off()

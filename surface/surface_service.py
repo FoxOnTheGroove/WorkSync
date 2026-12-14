@@ -7,8 +7,13 @@ class SurfaceService:
     """밖에서 부르는 API 표면"""
 
     @classmethod
+    def bind(cls, vph):
+        """쓸 뷰포트 (호스트의 vph: viewport_api, ui_zstack) 를 기억한다. 켜지는 않는다"""
+        return instance().bind(vph)
+
+    @classmethod
     def on(cls, vph=None):
-        """그 뷰포트 (vph: viewport_api, ui_zstack. 없으면 Kit 활성 뷰포트) 에서 클릭으로 면 중점 찍기를 켠다"""
+        """클릭으로 면 중점 찍기를 켠다. vph 가 없으면 bind 로 받은 뷰포트"""
         return instance().on(vph)
 
     @classmethod

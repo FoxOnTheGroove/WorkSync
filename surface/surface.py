@@ -555,12 +555,32 @@ class Surface:
         self._notice = None
         self._notice_stage = None
         self._bus_type = None
+        self._vph = None        # bind 로 받은 뷰포트 (on() 을 인자 없이 부르면 이것)
         self.last = None        # 마지막 결과 (JSON 형식)
 
     # 켜기 / 끄기 ----------------------------------------------------------------------------
 
+    def bind(self, vph) -> bool:
+        """쓸 뷰포트 (호스트의 vph: viewport_api, ui_zstack) 를 기억한다. 켜지는 않는다"""
+        try:
+            api, frame = vph.viewport_api, vph.ui_zstack
+        except Exception as e:
+            print(f"{TAG} bind: vph has no viewport_api / ui_zstack: {type(e).__name__}: {e}")
+            return False
+        if api is None or frame is None:
+            print(f"{TAG} bind: viewport_api or ui_zstack is None")
+            return False
+        self._vph = vph
+        print(f"{TAG} bound viewport {getattr(api, 'id', '?')}")
+        return True
+
     def on(self, vph=None) -> bool:
-        """그 뷰포트 (vph: viewport_api, ui_zstack. 없으면 Kit 활성 뷰포트) 에서 클릭으로 면 중점 찍기를 켠다"""
+        """그 뷰포트에서 클릭으로 면 중점 찍기를 켠다. vph 가 없으면 bind 로 받은 것,
+        그것도 없으면 Kit 활성 뷰포트 창 (hytwin 뷰포트가 아닐 수 있다)"""
+        if vph is None:
+            vph = self._vph
+            if vph is None:
+                print(f"{TAG} on: no bound viewport (SurfaceService.bind(vph)), trying the Kit active viewport")
         try:
             api, frame = self._target(vph)
         except Exception as e:
