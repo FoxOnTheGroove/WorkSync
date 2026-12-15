@@ -515,7 +515,7 @@ class _View:
         _later(lambda: self.owner._pick(self, ndc))
 
     def show(self, face) -> None:
-        """결과 표시: 외곽선, 중심 점, 글자 (이름 + 중점). 색, 크기는 surface_constant"""
+        """결과 표시: 외곽선, 중심 원, 그 아래 라벨 (좌표는 표기 안 함). 색, 크기는 surface_constant"""
         sc, ui = self.sc, self.ui
         self.mark_root.clear()
         if face is None:
@@ -527,7 +527,7 @@ class _View:
                 sc.Line([float(c) for c in ring[i]], [float(c) for c in ring[(i + 1) % len(ring)]],
                         color=line_color, thickness=OUTLINE_PX)
             c = [float(v) for v in face["center"]]
-            text = Surface._text(face) if "rel_center" in face else _xyz(c)
+            text = face.get("label") or ""  # 뷰포트에는 라벨만 (좌표는 표기하지 않는다)
             with sc.Transform(transform=sc.Matrix44.get_translation_matrix(*c)):
                 with sc.Transform(scale_to=sc.Space.SCREEN):
                     with sc.Transform(look_at=sc.Transform.LookAt.CAMERA):
@@ -536,15 +536,16 @@ class _View:
                         if CENTER_BORDER_PX > 0:
                             sc.Arc(CENTER_PX / 2.0, color=ui.color(*CENTER_BORDER_COLOR), wireframe=True,
                                    thickness=CENTER_BORDER_PX, tesselation=CENTER_SEGMENTS)
-                        with sc.Transform(transform=sc.Matrix44.get_translation_matrix(*LABEL_OFFSET, 0)):
-                            if LABEL_BG_COLOR[3] > 0:
-                                w = len(text) * LABEL_PX * LABEL_CHAR_EM + 2 * LABEL_PAD_PX
-                                h = LABEL_PX * 1.5 + 2 * LABEL_PAD_PX
-                                with sc.Transform(transform=sc.Matrix44.get_translation_matrix(
-                                        w / 2 - LABEL_PAD_PX, -h / 2 + LABEL_PAD_PX, -1)):
-                                    sc.Rectangle(w, h, color=ui.color(*LABEL_BG_COLOR))
-                            sc.Label(text, color=ui.color(*LABEL_COLOR), size=LABEL_PX,
-                                     alignment=ui.Alignment.LEFT_TOP)
+                        if text:  # 중심 원 아래 가운데 정렬
+                            with sc.Transform(transform=sc.Matrix44.get_translation_matrix(*LABEL_OFFSET, 0)):
+                                if LABEL_BG_COLOR[3] > 0:
+                                    w = len(text) * LABEL_PX * LABEL_CHAR_EM + 2 * LABEL_PAD_PX
+                                    h = LABEL_PX * 1.5 + 2 * LABEL_PAD_PX
+                                    with sc.Transform(transform=sc.Matrix44.get_translation_matrix(
+                                            0, -h / 2 + LABEL_PAD_PX, -1)):
+                                        sc.Rectangle(w, h, color=ui.color(*LABEL_BG_COLOR))
+                                sc.Label(text, color=ui.color(*LABEL_COLOR), size=LABEL_PX,
+                                         alignment=ui.Alignment.CENTER_TOP)
 
     def destroy(self) -> None:
         self.arm(False)
