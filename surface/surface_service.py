@@ -33,8 +33,8 @@ class SurfaceService:
     @classmethod
     def saved(cls):
         """저장한 면 목록 (오래된 순): [{"label", "center", "surface_key"}].
-        center = 중점에서 그 prim 의 월드 위치를 뺀 값 (월드 축). surface_key = 그 면을 가리키는 문자열
-        (밖에서는 뜻을 몰라도 된다. 같은 표면이면 같은 값, 그대로 저장했다가 돌려주면 된다)"""
+        center = 중점에서 그 prim 의 월드 위치를 뺀 값 (월드 축). surface_key = "prim 경로#다각형 번호"
+        (그 면 안 가장 작은 다각형 번호. 같은 표면이면 같은 값. 메시가 아니면 "prim 경로#x,y,z")"""
         return instance().saved()
 
     @classmethod

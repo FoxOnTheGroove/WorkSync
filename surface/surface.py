@@ -14,9 +14,7 @@
 """
 
 import asyncio
-import base64
 import hashlib
-import json
 import math
 
 from .surface_constant import *  # noqa: F401,F403  (색, 글자 크기, 허용값 등은 surface_constant.py 에서)
@@ -346,38 +344,34 @@ def compute_face(data, M, hit, toward=None, up=(0.0, 1.0, 0.0), seed=None):
     # 지역 좌표 (물체를 옮겨도 다시 찾을 수 있게)
     Minv = np.linalg.inv(M)
     out["local_hit"] = _xf(Minv, p[None])[0]
-    # 기준점: anchor_poly 다각형의 중심 (클릭 자리와 상관없이 같은 면이면 같은 점, 늘 그 면 위). 메시가 아니면 맞힌 점
-    anchor = data.cen[out["anchor_poly"]] if out["anchor_poly"] is not None else p
-    # key 법선: 카메라 쪽이 아니라 anchor_poly 다각형의 감김 방향으로 (어느 쪽에서 찍어도 같은 key)
-    kn = np.asarray(out["normal"], dtype=np.float64)
-    if out["anchor_poly"] is not None and float(kn @ data.fn[out["anchor_poly"]]) < 0:
-        kn = -kn
     out["local"] = {"center": _xf(Minv, np.asarray(out["center"])[None])[0],
-                    "normal": _unit(np.asarray(out["normal"]) @ M[:3, :3].T),
-                    "key_normal": _unit(kn @ M[:3, :3].T),
-                    "anchor": _xf(Minv, np.asarray(anchor)[None])[0]}
+                    "normal": _unit(np.asarray(out["normal"]) @ M[:3, :3].T)}
     return out
 
 
 _KEEP = ("surface_id", "label", "surface_key")  # 다시 찾은 결과로 기록을 고칠 때 그대로 두는 것
 
 
-def encode_key(key: dict) -> str:
-    """surface key 를 문자열 하나로 (같은 내용이면 늘 같은 문자열). 밖에서는 뜻을 몰라도 된다"""
-    text = json.dumps(key, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return KEY_PREFIX + base64.urlsafe_b64encode(text.encode("utf-8")).decode("ascii").rstrip("=")
+def _num(c) -> str:
+    """key 안 좌표 글자: 소수 KEY_DECIMALS 자리, 끝 0 은 뺀다"""
+    t = f"{float(c):.{KEY_DECIMALS}f}".rstrip("0").rstrip(".")
+    return "0" if t in ("", "-0") else t
 
 
-def decode_key(text):
-    """encode_key 의 반대. 형식이 틀리면 None"""
-    if not isinstance(text, str) or not text.startswith(KEY_PREFIX):
+def parse_key(text):
+    """surface key 를 (prim 경로, 다각형 번호 또는 None, 지역 점 또는 None) 로. 형식이 틀리면 None"""
+    if not isinstance(text, str) or "#" not in text:
         return None
-    body = text[len(KEY_PREFIX):]
+    path, _, tail = text.rpartition("#")
+    if not path.startswith("/"):
+        return None
+    if tail.isdigit():
+        return path, int(tail), None
     try:
-        key = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)).decode("utf-8"))
-    except Exception:
+        pt = [float(c) for c in tail.split(",")]
+    except ValueError:
         return None
-    return key if isinstance(key, dict) else None
+    return (path, None, pt) if len(pt) == 3 else None
 
 
 def to_json(face) -> dict:
@@ -863,38 +857,27 @@ class Surface:
 
     @staticmethod
     def surface_key_of(rec) -> str:
-        """surface key: 이 문자열 하나로 Kit 이 그 표면을 다시 찾는다. 같은 표면이면 (어디를 클릭했든) 같은 값.
-        밖에서는 뜻을 몰라도 된다 (그대로 저장했다가 돌려주면 된다). 안에는 prim, anchor_poly (면 안 가장 작은
-        다각형 번호), mesh_hash, local_anchor (anchor_poly 다각형 중심), local_center, local_normal
-        (모두 prim 지역 좌표), algo (묶기 규칙 판)"""
-        def r(v):
-            return [round(float(c), KEY_DECIMALS) + 0.0 for c in v] if v is not None else None
-
-        return encode_key({"prim": rec["prim"], "anchor_poly": rec["anchor_poly"],
-                           "mesh_hash": (rec.get("mesh_sig") or {}).get("hash"),
-                           "local_anchor": r(rec["local"].get("anchor")),
-                           "local_center": r(rec["local"]["center"]),
-                           "local_normal": r(rec["local"].get("key_normal") or rec["local"]["normal"]),
-                           "algo": ALGO_VERSION})
+        """surface key: "prim 경로#다각형 번호". 다각형 번호 = 그 면 안 가장 작은 다각형 (face) 번호라서
+        같은 표면이면 어디를 클릭했든 같은 값. 메시가 아니면 "prim 경로#x,y,z" (prim 지역 좌표의 맞힌 점).
+        메시를 고쳐 번호가 바뀌면 그 key 는 다른 면을 가리키거나 못 찾는다"""
+        if rec["anchor_poly"] is not None:
+            return f"{rec['prim']}#{int(rec['anchor_poly'])}"
+        return f"{rec['prim']}#" + ",".join(_num(c) for c in rec["local_hit"])
 
     def refind(self, rec):
         """저장한 면을 지금 장면에서 다시 찾는다 (결과 형식, 못 찾으면 None)"""
-        return self.find_key(self.surface_key_of(rec))
+        return self.find_key(self._key(rec))
 
     def find_key(self, key):
-        """surface key (문자열) 로 지금 장면에서 표면을 찾는다 (결과 형식, 못 찾으면 None).
-        메시가 그대로 (해시 같음, 규칙 판 같음) 면 anchor_poly 다각형에서 다시 묶고 anchor_poly 로 확인.
-        바뀌었으면 anchor 에서 가장 가까운 다각형으로 다시 묶고, 지역 중심 / 법선이 key 값과 맞는지 본다.
-        물체를 옮겼으면 지금 자리로"""
+        """surface key 로 지금 장면에서 표면을 찾는다 (결과 형식, 못 찾으면 None).
+        그 다각형에서 다시 묶고, 묶인 면의 가장 작은 번호가 key 의 번호와 같은지 본다. 물체를 옮겼으면 지금 자리로"""
         import omni.usd
         from pxr import Usd, UsdGeom
         np = _np()
-        key = decode_key(key) if isinstance(key, str) else key
-        try:
-            path, anchor_l = str(key["prim"]), np.asarray(key["local_anchor"], dtype=np.float64)
-            anchor_poly = key.get("anchor_poly")
-        except Exception:
+        parsed = parse_key(key)
+        if parsed is None:
             return None
+        path, anchor_poly, local_pt = parsed
         stage = omni.usd.get_context().get_stage()
         prim = stage.GetPrimAtPath(path) if stage is not None else None
         if prim is None or not prim.IsValid():
@@ -902,30 +885,19 @@ class Surface:
         time = Usd.TimeCode.Default()
         M = matrix_np(UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(time)) \
             if prim.IsA(UsdGeom.Xformable) else np.eye(4)
-        hit = _xf(M, anchor_l[None])[0]
         up = [0.0, 0.0, 1.0] if UsdGeom.GetStageUpAxis(stage) == UsdGeom.Tokens.z else [0.0, 1.0, 0.0]
         data = self._mesh_data(stage, prim, M, time) if prim.IsA(UsdGeom.Mesh) else None
         if (data is None) != (anchor_poly is None):
             return None
-        same_mesh = data is not None and data.sig.get("hash") == key.get("mesh_hash") and \
-            key.get("algo") == ALGO_VERSION
-        face = to_json(compute_face(data, M, hit, None, up, seed=anchor_poly if same_mesh else None))
         if data is not None:
-            if same_mesh:
-                if face["anchor_poly"] != anchor_poly:
-                    return None
-            else:  # 메시나 규칙이 바뀌었다: 지역 중심 / 법선으로 같은 면인지 본다
-                tol = data.tol * REFIND_TOL_SCALE
-                lc_old, lc_new = np.asarray(key["local_center"]), np.asarray(face["local"]["center"])
-                n_old, n_new = np.asarray(key["local_normal"]), np.asarray(face["local"]["normal"])
-                if float(np.linalg.norm(lc_old - lc_new)) > tol or \
-                        abs(float(n_old @ n_new)) < math.cos(math.radians(REFIND_ANGLE_DEG)):
-                    return None
-            # 법선은 key 의 방향 (처음 찍을 때 카메라 쪽) 에 맞춘다
-            n_key_world = _unit(np.asarray(key["local_normal"], dtype=np.float64) @ np.linalg.inv(M[:3, :3]).T)
-            if n_key_world is not None and float(np.asarray(face["normal"]) @ n_key_world) < 0:
-                face["normal"] = [-c for c in face["normal"]]
-                face["local"]["normal"] = [-c for c in face["local"]["normal"]]
+            if not (0 <= anchor_poly < data.F) or not data.ok[anchor_poly]:
+                return None
+            hit = data.cen[anchor_poly]
+        else:
+            hit = _xf(M, np.asarray(local_pt, dtype=np.float64)[None])[0]
+        face = to_json(compute_face(data, M, hit, None, up, seed=anchor_poly))
+        if face["anchor_poly"] != anchor_poly:
+            return None
         face.update(prim=path, hit=[float(c) for c in hit], origin=[float(c) for c in M[3, :3]],
                     rel_center=[float(face["center"][i] - M[3, i]) for i in range(3)],
                     mesh_sig=dict(data.sig) if data is not None else None,
