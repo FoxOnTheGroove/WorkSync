@@ -27,51 +27,42 @@ class SurfaceService:
 
     @classmethod
     def get(cls):
-        """지금 표시 중인 면 (마지막 클릭) 을 저장 목록에 넣는다. 저장한 줄, 없으면 None"""
+        """지금 표시 중인 면 (마지막 클릭) 을 저장 목록에 넣는다. 저장한 줄 {"label", "center", "surface_key"}, 없으면 None"""
         return instance().get()
 
     @classmethod
     def saved(cls):
-        """선택했던 면 목록 (오래된 순): [{"surface_id", "label", "kind", "prim", "center", "surface_key"}].
-        center = 중점에서 그 prim 의 월드 위치를 뺀 값 (월드 축)"""
+        """저장한 면 목록 (오래된 순): [{"label", "center", "surface_key"}].
+        center = 중점에서 그 prim 의 월드 위치를 뺀 값 (월드 축). surface_key = 그 면을 가리키는 문자열
+        (밖에서는 뜻을 몰라도 된다. 같은 표면이면 같은 값, 그대로 저장했다가 돌려주면 된다)"""
         return instance().saved()
 
     @classmethod
-    def set_label(cls, surface_id, label):
+    def set_label(cls, surface_key, label):
         """저장한 면의 이름. 다시 선택하면 이름과 중점이 같이 나온다"""
-        return instance().set_label(surface_id, label)
+        return instance().set_label(surface_key, label)
 
     @classmethod
-    def select(cls, surface_id):
-        """저장한 면을 다시 찾아 표시한다 (None 이면 표시 지움). 못 찾으면 False"""
-        return instance().select(surface_id)
+    def select(cls, surface_key):
+        """surface key 로 그 표면을 찾아 표시한다 (None 이면 표시 지움, Kit 을 다시 켰어도 된다).
+        저장한 면이면 그 줄을 고르고, 아니면 표시만 한다. 못 찾으면 False"""
+        return instance().select(surface_key)
 
     @classmethod
     def selected(cls):
-        """지금 표시 중인 저장 id. 없으면 None"""
+        """지금 표시 중인 저장한 면의 surface_key. 없으면 None"""
         return instance().selected()
 
     @classmethod
-    def surface_key(cls, surface_id):
-        """저장한 면의 surface key (밖에 저장해 두는 값. 같은 표면이면 같다). 없으면 None"""
-        row = next((r for r in instance().saved() if r["surface_id"] == surface_id), None)
-        return row["surface_key"] if row else None
-
-    @classmethod
-    def select_key(cls, surface_key):
-        """surface key 로 표면을 찾아 표시한다 (Kit 을 다시 켰어도). 저장한 표면이면 그 줄을 고른다. 못 찾으면 False"""
-        return instance().select_key(surface_key)
-
-    @classmethod
-    def remove(cls, surface_id):
+    def remove(cls, surface_key):
         """저장한 면 하나를 목록에서 뺀다"""
-        return instance().remove(surface_id)
+        return instance().remove(surface_key)
 
     # -- 알림 -----------------------------------------------------------------------------------
 
     @classmethod
     def add_listener(cls, fn):
-        """바뀔 때마다 fn(reason, surface_id). reason: pick (클릭, 저장 안 함) / add / select / label / remove / missing"""
+        """바뀔 때마다 fn(reason, surface_key). reason: pick (표시만, 저장 안 함) / add / select / label / remove / missing"""
         return instance().add_listener(fn)
 
     @classmethod

@@ -10,12 +10,13 @@ WINDOW_WIDE = 380                       # 시험 창 폭
 LABEL_WIDE = 110                        # 이름 칸 폭
 WINDOW_HIGH = 360                       # 시험 창 높이
 STATUS_COLOR = 0xFFB0B0B0               # 상태 글자색
-PICKED_COLOR = 0xFFFFF21A               # 지금 표시 중인 줄 글자색 (청록)
+PICKED_COLOR = 0xFFFFF21A               # 지금 표시 중인 줄 글자색 (노랑)
 ROW_COLOR = 0xFFDDDDDD                  # 다른 줄 글자색
 
 
 class SurfaceDummyUI:
-    """시험 창: 켜기 / 끄기, 선택했던 면 목록 (누르면 다시 선택). SurfaceService 만 쓴다"""
+    """시험 창 (웹 대신): 켜기 / 끄기, 저장한 면 목록 (누르면 다시 선택). SurfaceService 만 쓰고,
+    주고받는 값은 label, center, surface_key 셋뿐 (웹과 같은 조건)"""
 
     def __init__(self):
         self._window = None
@@ -55,21 +56,21 @@ class SurfaceDummyUI:
         SurfaceService.off()
         self._status.text = "꺼짐"
 
-    def _pick(self, surface_id, field=None):
+    def _pick(self, surface_key, field=None):
         if field is not None:  # 입력 중인 이름도 먼저 반영
-            SurfaceService.set_label(surface_id, field.model.get_value_as_string())
-        if not SurfaceService.select(surface_id):
+            SurfaceService.set_label(surface_key, field.model.get_value_as_string())
+        if not SurfaceService.select(surface_key):
             self._status.text = "다시 찾지 못함 (prim 이 없거나 형상이 바뀜)"
 
-    def _set_label(self, surface_id, model):
-        SurfaceService.set_label(surface_id, model.get_value_as_string())
+    def _set_label(self, surface_key, model):
+        SurfaceService.set_label(surface_key, model.get_value_as_string())
 
-    def _remove(self, surface_id):
-        SurfaceService.remove(surface_id)
+    def _remove(self, surface_key):
+        SurfaceService.remove(surface_key)
 
     # -- 목록 -------------------------------------------------------------------------------------
 
-    def _on_change(self, reason, surface_id=None):
+    def _on_change(self, reason, surface_key=None):
         if reason in ("missing", "label"):
             return  # 이름 입력 중에는 목록을 다시 짓지 않는다
         self._rebuild_later()  # 버튼 콜백 안에서 그 버튼을 지우지 않게 다음 루프에
@@ -97,15 +98,15 @@ class SurfaceDummyUI:
             for r in rows:
                 c = r["center"]
                 text = f"({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f})"
-                color = PICKED_COLOR if r["surface_id"] == picked else ROW_COLOR
+                key = r["surface_key"]
+                color = PICKED_COLOR if key == picked else ROW_COLOR
                 with ui.HStack(height=0, spacing=4):
                     field = ui.StringField(width=LABEL_WIDE)
                     field.model.set_value(r["label"])
-                    field.model.add_end_edit_fn(functools.partial(self._set_label, r["surface_id"]))
-                    ui.Button(text, clicked_fn=functools.partial(self._pick, r["surface_id"], field),
-                              style={"color": color, "Button.Label": {"color": color}},
-                              tooltip=f"{r['prim']}  ({r['kind']})")
-                    ui.Button("x", width=24, clicked_fn=functools.partial(self._remove, r["surface_id"]))
+                    field.model.add_end_edit_fn(functools.partial(self._set_label, key))
+                    ui.Button(text, clicked_fn=functools.partial(self._pick, key, field),
+                              style={"color": color, "Button.Label": {"color": color}})
+                    ui.Button("x", width=24, clicked_fn=functools.partial(self._remove, key))
 
     def show(self, on: bool):
         if self._window is not None:
