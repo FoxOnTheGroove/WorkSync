@@ -577,6 +577,7 @@ class Surface:
         self._bus_type = None
         self._vph = None        # bind 로 받은 뷰포트
         self.last = None        # 지금 표시 중인 결과 (JSON 형식, label 포함). 없으면 None
+        self._numbers = {}      # surface_key -> 기본 라벨 번호 (이 Kit 세션 동안, 같은 표면이면 같은 번호)
         self._listeners = []
 
     # 뷰포트 / 켜기 끄기 -------------------------------------------------------------------------
@@ -702,7 +703,7 @@ class Surface:
         except Exception as e:
             print(f"{TAG} face failed: {type(e).__name__}: {e}")
             return
-        face["label"] = ""  # Kit 은 라벨을 모른다. 밖이 라벨을 붙인 표면 정보로 select 하면 같이 표시
+        face["label"] = self._default_label(self.surface_key_of(face))  # 기본 라벨. 웹에 있는 표면이면 웹이 무시
         self._show(face)
         self._print(face)
         self._notify("pick", self._row(face))
@@ -718,9 +719,16 @@ class Surface:
 
     # 밖과 주고받기 ----------------------------------------------------------------------------
 
+    def _default_label(self, surface_key) -> str:
+        """기본 라벨 Point_n: 이 세션에서 처음 보는 표면이면 다음 번호, 본 적 있으면 그 번호"""
+        n = self._numbers.get(surface_key)
+        if n is None:
+            n = self._numbers[surface_key] = len(self._numbers) + 1
+        return f"{LABEL_PREFIX}{n}"
+
     def _row(self, face) -> dict:
         """밖에 주는 값: label, center (prim 위치 기준, 월드 축), surface_key"""
-        return {"label": face.get("label", ""), "center": [float(c) for c in face["rel_center"]],
+        return {"label": face.get("label") or self._default_label(self.surface_key_of(face)), "center": [float(c) for c in face["rel_center"]],
                 "surface_key": self.surface_key_of(face)}
 
     def get(self):
@@ -734,7 +742,8 @@ class Surface:
 
     def select(self, target) -> bool:
         """target = surface key 문자열, 또는 표면 정보 {"label", "center", "surface_key"}.
-        그 표면을 지금 장면에서 다시 찾아 표시한다 (표면 정보면 그 label 도 같이). None 이면 표시를 지운다.
+        그 표면을 지금 장면에서 다시 찾아 표시한다 (표면 정보면 그 label 로, key 만이면 기본 라벨 Point_n).
+        None 이면 표시를 지운다.
         켜지 않았어도 bind 받은 뷰포트에 표시한다. 못 찾으면 False"""
         if target is None:
             self._clear()
@@ -753,7 +762,7 @@ class Surface:
             print(f"{TAG} {label or surface_key}: face not found (prim gone or geometry changed)")
             self._notify("missing", {"label": label, "center": None, "surface_key": surface_key})
             return False
-        face["label"] = label
+        face["label"] = label or self._default_label(surface_key)  # 라벨이 없으면 (key 만 오면) 기본 라벨
         self._ensure_views()
         self._show(face)
         self._print(face)
@@ -820,7 +829,7 @@ class Surface:
 
     def add_listener(self, fn) -> None:
         """바뀔 때마다 fn(reason, row). row = {"label", "center", "surface_key"}.
-        reason: pick (뷰포트 클릭, label 빈칸) / select (select 로 표시) / clear (표시 지움, row None) /
+        reason: pick (뷰포트 클릭, label 은 기본 라벨 Point_n) / select (select 로 표시) / clear (표시 지움, row None) /
         missing (select 로 못 찾음, center None)"""
         if fn not in self._listeners:
             self._listeners.append(fn)

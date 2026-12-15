@@ -55,13 +55,14 @@ class SurfaceDummyUI:
         return next((r for r in self._rows if r["surface_key"] == key), None)
 
     def _get(self):
-        """Kit 이 지금 검출한 표면 정보를 받아 목록에 넣는다. 이미 있는 면이면 그 줄 (중점만 새로)"""
+        """Kit 이 지금 검출한 표면 정보를 받아 목록에 넣는다 (label 은 Kit 의 기본 라벨 Point_n).
+        이미 있는 면이면 Kit 의 label 은 무시하고 그 줄 (중점만 새로)"""
         info = SurfaceService.get()
         if info is None:
             return None
         row = self._row(info["surface_key"])
         if row is None:
-            row = {"label": "", "center": info["center"], "surface_key": info["surface_key"]}
+            row = {"label": info["label"], "center": info["center"], "surface_key": info["surface_key"]}
             self._rows.append(row)
         else:
             row["center"] = info["center"]
@@ -97,9 +98,9 @@ class SurfaceDummyUI:
     def _on_change(self, reason, row=None):
         if reason == "missing":
             return
-        if reason == "pick":  # 찍으면 바로 get. 라벨이 붙은 면이면 그 표면 정보로 다시 표시
+        if reason == "pick":  # 찍으면 바로 get. 웹의 라벨이 Kit 표시와 다르면 웹의 표면 정보로 다시 표시
             known = self._get()
-            if known is not None and known["label"]:
+            if known is not None and known["label"] != row["label"]:
                 asyncio.get_event_loop().call_soon(SurfaceService.select, dict(known))
         if reason == "select" and row is not None:
             known = self._row(row["surface_key"])
