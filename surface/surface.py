@@ -16,6 +16,7 @@
 import asyncio
 import hashlib
 import math
+import unicodedata
 
 from .surface_constant import *  # noqa: F401,F403  (색, 글자 크기, 허용값 등은 surface_constant.py 에서)
 
@@ -387,6 +388,23 @@ def to_json(face) -> dict:
 # -- Kit: 뷰포트 층 -----------------------------------------------------------------------------
 
 
+def _dpi() -> float:
+    """Kit 화면 배율 (글자는 이만큼 커지는데 화면 px 도형은 그대로라 바탕 크기에 곱한다)"""
+    try:
+        import omni.ui as ui
+        return float(ui.Workspace.get_dpi_scale()) or 1.0
+    except Exception:
+        return 1.0
+
+
+def _text_size(text):
+    """글자 크기 어림 (화면 px): 폭 = 글자마다 (한글 등 넓은 글자는 1em, 나머지는 LABEL_CHAR_EM),
+    높이 = 1.4em. 화면 배율을 곱한다"""
+    em = LABEL_PX * _dpi()
+    wide = sum(1.0 if unicodedata.east_asian_width(ch) in ("W", "F") else LABEL_CHAR_EM for ch in text)
+    return wide * em, 1.4 * em
+
+
 def _xyz(c) -> str:
     d = COORD_DECIMALS
     return f"({c[0]:.{d}f}, {c[1]:.{d}f}, {c[2]:.{d}f})"
@@ -539,10 +557,10 @@ class _View:
                         if text:  # 중심 원 아래 가운데 정렬
                             with sc.Transform(transform=sc.Matrix44.get_translation_matrix(*LABEL_OFFSET, 0)):
                                 if LABEL_BG_COLOR[3] > 0:
-                                    w = len(text) * LABEL_PX * LABEL_CHAR_EM + 2 * LABEL_PAD_PX
-                                    h = LABEL_PX * 1.5 + 2 * LABEL_PAD_PX
+                                    tw, th = _text_size(text)
+                                    w, h = tw + 2 * LABEL_PAD_PX, th + 2 * LABEL_PAD_PX
                                     with sc.Transform(transform=sc.Matrix44.get_translation_matrix(
-                                            0, -h / 2 + LABEL_PAD_PX, -1)):
+                                            0, -th / 2, -1)):  # 글자 윗변이 0, 아래로 th: 그 가운데
                                         sc.Rectangle(w, h, color=ui.color(*LABEL_BG_COLOR))
                                 sc.Label(text, color=ui.color(*LABEL_COLOR), size=LABEL_PX,
                                          alignment=ui.Alignment.CENTER_TOP)
