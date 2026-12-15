@@ -10,7 +10,7 @@ class SurfaceExtension(omni.ext.IExt):
     """킷이 잡는 진입점"""
 
     def on_startup(self, ext_id):
-        """익스텐션 시작. 시험 창을 띄운다 (켜기는 SurfaceService.on)"""
+        """익스텐션 시작. 시험 창을 띄운다 (켜기는 SurfaceService.enable(True))"""
         instance()
         self._ui = SurfaceDummyUI()
         self._ui.build_ui()

@@ -4,65 +4,45 @@ __all__ = ["SurfaceService"]
 
 
 class SurfaceService:
-    """밖에서 부르는 API 표면"""
+    """밖 (웹) 에서 부르는 API. 주고받는 값은 {"label", "center", "surface_key"} 뿐.
+    라벨-면 목록은 밖이 갖고, Kit 은 지금 표시 중인 면 하나만 안다"""
 
-    # -- 켜기 / 끄기 ----------------------------------------------------------------------------
+    # -- 뷰포트 / 켜기 끄기 ---------------------------------------------------------------------
 
     @classmethod
     def bind(cls, vph):
-        """쓸 뷰포트 (호스트의 vph: viewport_api, ui_zstack) 를 기억한다. 켜지는 않는다"""
+        """쓸 뷰포트 (호스트의 vph: viewport_api, ui_zstack). 뷰포트는 이것으로만 받는다"""
         return instance().bind(vph)
 
     @classmethod
-    def on(cls, vph=None):
-        """클릭으로 면 중점 찍기를 켠다. vph 가 없으면 bind 로 받은 뷰포트"""
-        return instance().on(vph)
+    def enable(cls, flag: bool):
+        """True: 클릭으로 면 중점 찍기를 켠다 (bind 먼저). False: 끈다 (표시 지움, orbit 클릭 / Kit 선택 돌려줌)"""
+        return instance().enable(flag)
 
     @classmethod
-    def off(cls):
-        """끈다 (표시 지움, orbit 클릭 / Kit 선택 돌려줌). 저장한 면은 그대로"""
-        return instance().off()
+    def is_enabled(cls):
+        return instance().is_enabled()
 
-    # -- 저장한 면 ------------------------------------------------------------------------------
-
-    @classmethod
-    def get(cls):
-        """지금 표시 중인 면 (마지막 클릭) 을 저장 목록에 넣는다. 저장한 줄 {"label", "center", "surface_key"}, 없으면 None"""
-        return instance().get()
+    # -- 면 -------------------------------------------------------------------------------------
 
     @classmethod
-    def saved(cls):
-        """저장한 면 목록 (오래된 순): [{"label", "center", "surface_key"}].
-        center = 중점에서 그 prim 의 월드 위치를 뺀 값 (월드 축). surface_key = "prim 경로#다각형 번호"
-        (그 면 안 가장 작은 다각형 번호. 같은 표면이면 같은 값. 메시가 아니면 "prim 경로#x,y,z")"""
-        return instance().saved()
+    def select(cls, surface_key, label=""):
+        """surface key 로 그 표면을 찾아 label 과 함께 표시한다 (None 이면 표시 지움). 못 찾으면 False.
+        surface_key = "prim 경로#다각형 번호" (그 면 안 가장 작은 다각형 번호. 메시가 아니면 "prim 경로#x,y,z")"""
+        return instance().select(surface_key, label)
 
     @classmethod
-    def set_label(cls, surface_key, label):
-        """저장한 면의 이름. 다시 선택하면 이름과 중점이 같이 나온다"""
-        return instance().set_label(surface_key, label)
-
-    @classmethod
-    def select(cls, surface_key):
-        """surface key 로 그 표면을 찾아 표시한다 (None 이면 표시 지움, Kit 을 다시 켰어도 된다).
-        저장한 면이면 그 줄을 고르고, 아니면 표시만 한다. 못 찾으면 False"""
-        return instance().select(surface_key)
-
-    @classmethod
-    def selected(cls):
-        """지금 표시 중인 저장한 면의 surface_key. 없으면 None"""
-        return instance().selected()
-
-    @classmethod
-    def remove(cls, surface_key):
-        """저장한 면 하나를 목록에서 뺀다"""
-        return instance().remove(surface_key)
+    def current(cls):
+        """지금 표시 중인 면 {"label", "center", "surface_key"}. 없으면 None.
+        center = 중점에서 그 prim 의 월드 위치를 뺀 값 (월드 축)"""
+        return instance().current()
 
     # -- 알림 -----------------------------------------------------------------------------------
 
     @classmethod
     def add_listener(cls, fn):
-        """바뀔 때마다 fn(reason, surface_key). reason: pick (표시만, 저장 안 함) / add / select / label / remove / missing"""
+        """바뀔 때마다 fn(reason, row). row = {"label", "center", "surface_key"}.
+        reason: pick (뷰포트 클릭, label 빈칸) / select / clear (row None) / missing (center None)"""
         return instance().add_listener(fn)
 
     @classmethod

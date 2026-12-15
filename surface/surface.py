@@ -349,9 +349,6 @@ def compute_face(data, M, hit, toward=None, up=(0.0, 1.0, 0.0), seed=None):
     return out
 
 
-_KEEP = ("surface_id", "label", "surface_key")  # 다시 찾은 결과로 기록을 고칠 때 그대로 두는 것
-
-
 def _num(c) -> str:
     """key 안 좌표 글자: 소수 KEY_DECIMALS 자리, 끝 0 은 뺀다"""
     t = f"{float(c):.{KEY_DECIMALS}f}".rstrip("0").rstrip(".")
@@ -568,7 +565,8 @@ class _View:
 
 
 class Surface:
-    """표면 중점 찍기. on(vph) 로 켜고 off() 로 끈다"""
+    """표면 중점 찍기. bind(vph) 로 뷰포트를 받고 enable(True / False) 로 켜고 끈다.
+    밖 (웹) 과 주고받는 것은 {"label", "center", "surface_key"} 뿐이고, 라벨-면 목록은 밖이 갖는다 (Kit 은 저장하지 않음)"""
 
     def __init__(self):
         self._views = {}
@@ -577,14 +575,11 @@ class Surface:
         self._notice = None
         self._notice_stage = None
         self._bus_type = None
-        self._vph = None        # bind 로 받은 뷰포트 (on() 을 인자 없이 부르면 이것)
-        self.last = None        # 마지막 결과 (JSON 형식)
-        self._saved = []        # 저장한 면 [{"surface_id", "label", "surface_key", 결과...}] (오래된 순)
-        self._next = 1          # 다음 id 번호
-        self._selected = None   # 지금 표시 중인 저장 id
+        self._vph = None        # bind 로 받은 뷰포트
+        self.last = None        # 지금 표시 중인 결과 (JSON 형식, label 포함). 없으면 None
         self._listeners = []
 
-    # 켜기 / 끄기 ----------------------------------------------------------------------------
+    # 뷰포트 / 켜기 끄기 -------------------------------------------------------------------------
 
     def bind(self, vph) -> bool:
         """쓸 뷰포트 (호스트의 vph: viewport_api, ui_zstack) 를 기억한다. 켜지는 않는다"""
@@ -596,22 +591,28 @@ class Surface:
         if api is None or frame is None:
             print(f"{TAG} bind: viewport_api or ui_zstack is None")
             return False
+        if self._vph is not None and self._vph is not vph:
+            on = self._on
+            self.enable(False)
+            self._vph = vph
+            if on:
+                self.enable(True)
         self._vph = vph
         print(f"{TAG} bound viewport {getattr(api, 'id', '?')}")
         return True
 
-    def on(self, vph=None) -> bool:
-        """그 뷰포트에서 클릭으로 면 중점 찍기를 켠다. vph 가 없으면 bind 로 받은 것,
-        그것도 없으면 Kit 활성 뷰포트 창 (hytwin 뷰포트가 아닐 수 있다)"""
-        if vph is None:
-            vph = self._vph
-            if vph is None:
-                print(f"{TAG} on: no bound viewport (SurfaceService.bind(vph)), trying the Kit active viewport")
-        try:
-            api, frame = self._target(vph)
-        except Exception as e:
-            print(f"{TAG} on: no viewport: {type(e).__name__}: {e}")
+    def enable(self, flag: bool) -> bool:
+        """True: bind 받은 뷰포트에서 클릭으로 면 중점 찍기를 켠다. False: 끈다 (표시 지움, orbit 클릭 / Kit 선택 돌려줌)"""
+        return self._enable() if flag else self._disable()
+
+    def is_enabled(self) -> bool:
+        return self._on
+
+    def _enable(self) -> bool:
+        if self._vph is None:
+            print(f"{TAG} enable: no bound viewport (SurfaceService.bind(vph) first)")
             return False
+        api, frame = self._vph.viewport_api, self._vph.ui_zstack
         vid = str(getattr(api, "id", "") or id(api))
         view = self._views.get(vid)
         if view is not None and (view.api is not api or view.frame is not frame):
@@ -623,11 +624,10 @@ class Surface:
         if not self._on:
             self._on = True
             self._orbit_click(False)
-        print(f"{TAG} on (viewport {vid})")
+        print(f"{TAG} enabled (viewport {vid})")
         return True
 
-    def off(self) -> bool:
-        """끈다. 표시를 지우고 orbit 클릭, Kit 선택을 돌려준다"""
+    def _disable(self) -> bool:
         for view in list(self._views.values()):
             view.destroy()
         self._views = {}
@@ -636,22 +636,11 @@ class Surface:
             self._orbit_click(True)
         self._revoke()
         self._cache = {}
-        if self._selected is not None:  # 표시는 지웠다. 저장 목록은 그대로
-            self._selected = None
-            self._notify("select", None)
-        print(f"{TAG} off")
+        if self.last is not None:
+            self.last = None
+            self._notify("clear", None)
+        print(f"{TAG} disabled")
         return True
-
-    def is_on(self) -> bool:
-        return self._on
-
-    @staticmethod
-    def _target(vph):
-        if vph is not None:
-            return vph.viewport_api, vph.ui_zstack
-        from omni.kit.viewport.utility import get_active_viewport_window
-        win = get_active_viewport_window()
-        return win.viewport_api, win.get_frame(f"{NAME}.layer")
 
     def _orbit_click(self, enable: bool) -> None:
         """orbit 클릭만 끄기 / 돌려주기 (드래그는 그대로)"""
@@ -704,9 +693,7 @@ class Surface:
 
     def _answered(self, view, args) -> None:
         if not args or not args[0]:
-            self._show(None)
-            self._selected = None
-            self._notify("select", None)
+            self._clear()
             print(f"{TAG} empty space" if args else f"{TAG} no answer from the viewport")
             return
         path, hit = str(args[0]), [float(c) for c in args[1]]
@@ -715,144 +702,57 @@ class Surface:
         except Exception as e:
             print(f"{TAG} face failed: {type(e).__name__}: {e}")
             return
-        # 저장은 하지 않는다 (get 으로). 이미 저장한 면이면 그 줄을 고른 것으로
-        known = next((r for r in self._saved if self._same(r, face)), None)
-        if known is not None:
-            known.update({k: v for k, v in face.items() if k not in _KEEP})
-            face = dict(known)
-        self._selected = known["surface_id"] if known is not None else None
+        face["label"] = ""  # Kit 은 라벨을 모른다. 밖이 그 key 의 라벨을 알면 select(key, label) 로 붙인다
         self._show(face)
         self._print(face)
-        self._notify("pick", self._key(face))  # 저장 안 한 면도 key 를 준다 (select 로 다시 표시 가능)
-
-    def get(self):
-        """지금 표시 중인 면 (마지막 클릭) 을 저장 목록에 넣는다. 저장한 줄 {"label", "center", "surface_key"},
-        표시 중인 면이 없으면 None. 이미 있는 면이면 그 줄"""
-        if self.last is None:
-            return None
-        rec = self._remember(dict(self.last))
-        self._selected = rec["surface_id"]
-        self._notify("select", rec["surface_key"])
-        return self._row(rec)
+        self._notify("pick", self._row(face))
 
     @staticmethod
     def _text(rec) -> str:
-        """표기: 이름 (있으면) + 중점 (prim 위치 기준, 월드 축)"""
+        """표기: 라벨 (있으면) + 중점 (prim 위치 기준, 월드 축)"""
         xyz = _xyz(rec["rel_center"])
         return f"{rec['label']}  {xyz}" if rec.get("label") else xyz
 
     def _print(self, rec) -> None:
         print(f"{TAG} {self._text(rec)}")
 
-    # 저장한 면 -------------------------------------------------------------------------------
-    # 밖 (웹) 과 주고받는 것은 label, center, surface_key 셋뿐. 안쪽 번호 (surface_id) 는 밖에 보이지 않는다
+    # 밖과 주고받기 ----------------------------------------------------------------------------
 
-    @staticmethod
-    def _same(a, b) -> bool:
-        """같은 면인가: 같은 prim, 같은 메시 (서명), 같은 anchor_poly. 메시가 아니면 맞힌 점이 같을 때"""
-        if a["prim"] != b["prim"] or a["kind"] != b["kind"]:
-            return False
-        if a["anchor_poly"] is None:
-            return a["local_hit"] == b["local_hit"]
-        return a["anchor_poly"] == b["anchor_poly"] and (a.get("mesh_sig") or {}).get("hash") == \
-            (b.get("mesh_sig") or {}).get("hash")
+    def _row(self, face) -> dict:
+        """밖에 주는 값: label, center (prim 위치 기준, 월드 축), surface_key"""
+        return {"label": face.get("label", ""), "center": [float(c) for c in face["rel_center"]],
+                "surface_key": self.surface_key_of(face)}
 
-    def _remember(self, face) -> dict:
-        """선택한 면을 저장 목록에. 이미 있는 면이면 그 기록을 새 결과로 고친다"""
-        for rec in self._saved:
-            if self._same(rec, face):
-                rec.update({k: v for k, v in face.items() if k not in _KEEP})  # 이름은 그대로
-                return rec
-        rec = {k: v for k, v in face.items() if k not in _KEEP}
-        rec["surface_id"] = str(self._next)  # 안쪽 번호 (밖에 보이지 않는다). 이름은 label (처음엔 빈칸)
-        rec["label"] = ""
-        # 밖에 주는 key 는 저장할 때 정하고 바꾸지 않는다 (메시가 바뀌어도 웹이 가진 key 가 그대로 통하게)
-        rec["surface_key"] = face.get("surface_key") or self.surface_key_of(face)
-        self._next += 1
-        self._saved.append(rec)
-        self._notify("add", rec["surface_key"])
-        return rec
+    def current(self):
+        """지금 표시 중인 면 {"label", "center", "surface_key"}. 없으면 None"""
+        return self._row(self.last) if self.last is not None else None
 
-    def _row(self, rec) -> dict:
-        """밖에 주는 한 줄: label, center (prim 위치 기준, 월드 축), surface_key"""
-        return {"label": rec["label"], "center": [float(c) for c in rec["rel_center"]],
-                "surface_key": rec["surface_key"]}
-
-    def _by_id(self, surface_id):
-        return next((r for r in self._saved if r["surface_id"] == surface_id), None)
-
-    def _rec_of(self, surface_key):
-        """surface key 로 저장한 기록을 찾는다 (장면은 보지 않는다)"""
-        if not surface_key:
-            return None
-        return next((r for r in self._saved if r["surface_key"] == surface_key), None)
-
-    def _key(self, face) -> str:
-        """그 면의 밖 key: 저장한 면이면 저장할 때 정한 key, 아니면 지금 값으로 만든 key"""
-        return face.get("surface_key") or self.surface_key_of(face)
-
-    def saved(self) -> list:
-        """저장한 면 목록 (사본, 오래된 순): [{"label", "center", "surface_key"}]"""
-        return [self._row(r) for r in self._saved]
-
-    def set_label(self, surface_key, label) -> bool:
-        """저장한 면의 이름 (key 처럼). 다시 선택하면 이름과 중점이 같이 나온다"""
-        rec = self._rec_of(surface_key)
-        if rec is None or not isinstance(label, str):
-            return False
-        rec["label"] = label.strip()
-        if self._selected == rec["surface_id"]:
-            self._show(dict(rec))
-        self._notify("label", rec["surface_key"])
-        return True
-
-    def selected(self):
-        """지금 표시 중인 저장한 면의 surface_key (저장 안 한 면이거나 없으면 None)"""
-        rec = self._by_id(self._selected)
-        return rec["surface_key"] if rec is not None else None
-
-    def select(self, surface_key) -> bool:
-        """surface key 로 그 표면을 지금 장면에서 다시 찾아 표시한다. None 이면 표시를 지운다.
-        저장한 면이면 그 줄을 고르고, 아니면 표시만 한다 ([get] 으로 저장할 수 있게). 못 찾으면 False"""
-        if surface_key is None:
-            self._selected = None
+    def _clear(self) -> None:
+        if self.last is not None:
             self._show(None)
-            self._notify("select", None)
+            self._notify("clear", None)
+
+    def select(self, surface_key, label: str = "") -> bool:
+        """surface key 로 그 표면을 지금 장면에서 다시 찾아 label 과 함께 표시한다. None 이면 표시를 지운다.
+        켜지 않았어도 bind 받은 뷰포트에 표시한다. 못 찾으면 False"""
+        if surface_key is None:
+            self._clear()
             return True
-        rec = self._rec_of(surface_key)
-        try:  # 저장한 면은 지금 기록 (마지막으로 찾은 메시 기준) 으로 찾는다: 메시가 그대로면 빠른 길
-            face = self.refind(rec) if rec is not None else self.find_key(surface_key)
+        try:
+            face = self.find_key(surface_key)
         except Exception as e:
             print(f"{TAG} select failed: {type(e).__name__}: {e}")
             face = None
+        label = label.strip() if isinstance(label, str) else ""
         if face is None:
-            name = (rec.get("label") or "(이름 없음)") if rec is not None else "surface key"
-            print(f"{TAG} {name}: face not found (prim gone or geometry changed)")
-            self._notify("missing", surface_key)
+            print(f"{TAG} {label or surface_key}: face not found (prim gone or geometry changed)")
+            self._notify("missing", {"label": label, "center": None, "surface_key": surface_key})
             return False
-        if rec is None:
-            rec = next((r for r in self._saved if self._same(r, face)), None)
-        if rec is not None:
-            rec.update({k: v for k, v in face.items() if k not in _KEEP})  # 지금 자리 / 메시 기준으로
-            face = dict(rec)
-        else:
-            face["surface_key"] = surface_key  # 받은 key 그대로 (get 으로 저장하면 이 key 로)
+        face["label"] = label
         self._ensure_views()
-        self._selected = rec["surface_id"] if rec is not None else None
         self._show(face)
         self._print(face)
-        self._notify("select" if rec is not None else "pick", self._key(face))
-        return True
-
-    def remove(self, surface_key) -> bool:
-        rec = self._rec_of(surface_key)
-        if rec is None:
-            return False
-        self._saved = [r for r in self._saved if r is not rec]
-        if self._selected == rec["surface_id"]:
-            self._selected = None
-            self._show(None)
-        self._notify("remove", rec["surface_key"])
+        self._notify("select", self._row(face))
         return True
 
     @staticmethod
@@ -863,10 +763,6 @@ class Surface:
         if rec["anchor_poly"] is not None:
             return f"{rec['prim']}#{int(rec['anchor_poly'])}"
         return f"{rec['prim']}#" + ",".join(_num(c) for c in rec["local_hit"])
-
-    def refind(self, rec):
-        """저장한 면을 지금 장면에서 다시 찾는다 (결과 형식, 못 찾으면 None)"""
-        return self.find_key(self._key(rec))
 
     def find_key(self, key):
         """surface key 로 지금 장면에서 표면을 찾는다 (결과 형식, 못 찾으면 None).
@@ -909,7 +805,7 @@ class Surface:
         if self._views or self._vph is None:
             return
         try:
-            api, frame = self._target(self._vph)
+            api, frame = self._vph.viewport_api, self._vph.ui_zstack
         except Exception:
             return
         vid = str(getattr(api, "id", "") or id(api))
@@ -918,8 +814,9 @@ class Surface:
     # 알림 -------------------------------------------------------------------------------------
 
     def add_listener(self, fn) -> None:
-        """바뀔 때마다 fn(reason, surface_key). reason: pick (표시만, 저장 안 함) / add / select / label / remove / missing.
-        surface_key 는 그 면의 key (표시를 지웠으면 None)"""
+        """바뀔 때마다 fn(reason, row). row = {"label", "center", "surface_key"}.
+        reason: pick (뷰포트 클릭, label 빈칸) / select (select 로 표시) / clear (표시 지움, row None) /
+        missing (select 로 못 찾음, center None)"""
         if fn not in self._listeners:
             self._listeners.append(fn)
 
@@ -927,10 +824,10 @@ class Surface:
         if fn in self._listeners:
             self._listeners.remove(fn)
 
-    def _notify(self, reason: str, surface_key=None) -> None:
+    def _notify(self, reason: str, row=None) -> None:
         for fn in list(self._listeners):
             try:
-                fn(reason, surface_key)
+                fn(reason, row)
             except Exception as e:
                 print(f"{TAG} listener failed: {type(e).__name__}: {e}")
 
@@ -951,7 +848,7 @@ class Surface:
     def compute(self, path: str, hit, camera=None) -> dict:
         """그 prim 의 맞힌 점의 면 (JSON 형식). 결과:
         prim, kind (planar / polygon / point), anchor_poly, seed, count, center, normal, area, size, outline,
-        origin (prim 의 월드 위치), rel_center (center - origin, 월드 축: 표기 / 저장에 쓰는 중점),
+        origin (prim 의 월드 위치), rel_center (center - origin, 월드 축: 표기 / 밖에 주는 중점),
         hit, local_hit, local {center, normal}, mesh_sig {faces, points, hash}, algo {version, angle_deg, dist_tol}"""
         import omni.usd
         from pxr import Usd, UsdGeom
@@ -1027,7 +924,7 @@ class Surface:
                 self._cache.pop(key, None)
 
     def teardown(self) -> None:
-        self.off()
+        self._disable()
         self._listeners = []
 
 
