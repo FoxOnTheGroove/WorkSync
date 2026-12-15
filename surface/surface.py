@@ -702,7 +702,7 @@ class Surface:
         except Exception as e:
             print(f"{TAG} face failed: {type(e).__name__}: {e}")
             return
-        face["label"] = ""  # Kit 은 라벨을 모른다. 밖이 그 key 의 라벨을 알면 select(key, label) 로 붙인다
+        face["label"] = ""  # Kit 은 라벨을 모른다. 밖이 라벨을 붙인 표면 정보로 select 하면 같이 표시
         self._show(face)
         self._print(face)
         self._notify("pick", self._row(face))
@@ -723,7 +723,7 @@ class Surface:
         return {"label": face.get("label", ""), "center": [float(c) for c in face["rel_center"]],
                 "surface_key": self.surface_key_of(face)}
 
-    def current(self):
+    def get(self):
         """지금 표시 중인 면 {"label", "center", "surface_key"}. 없으면 None"""
         return self._row(self.last) if self.last is not None else None
 
@@ -732,18 +732,23 @@ class Surface:
             self._show(None)
             self._notify("clear", None)
 
-    def select(self, surface_key, label: str = "") -> bool:
-        """surface key 로 그 표면을 지금 장면에서 다시 찾아 label 과 함께 표시한다. None 이면 표시를 지운다.
+    def select(self, target) -> bool:
+        """target = surface key 문자열, 또는 표면 정보 {"label", "center", "surface_key"}.
+        그 표면을 지금 장면에서 다시 찾아 표시한다 (표면 정보면 그 label 도 같이). None 이면 표시를 지운다.
         켜지 않았어도 bind 받은 뷰포트에 표시한다. 못 찾으면 False"""
-        if surface_key is None:
+        if target is None:
             self._clear()
             return True
+        if isinstance(target, dict):
+            surface_key, label = target.get("surface_key"), target.get("label")
+        else:
+            surface_key, label = target, ""
+        label = label.strip() if isinstance(label, str) else ""
         try:
             face = self.find_key(surface_key)
         except Exception as e:
             print(f"{TAG} select failed: {type(e).__name__}: {e}")
             face = None
-        label = label.strip() if isinstance(label, str) else ""
         if face is None:
             print(f"{TAG} {label or surface_key}: face not found (prim gone or geometry changed)")
             self._notify("missing", {"label": label, "center": None, "surface_key": surface_key})

@@ -26,16 +26,17 @@ class SurfaceService:
     # -- 면 -------------------------------------------------------------------------------------
 
     @classmethod
-    def select(cls, surface_key, label=""):
-        """surface key 로 그 표면을 찾아 label 과 함께 표시한다 (None 이면 표시 지움). 못 찾으면 False.
+    def select(cls, target):
+        """target = surface key 문자열, 또는 표면 정보 {"label", "center", "surface_key"}.
+        그 표면을 찾아 표시한다 (표면 정보면 label 도 같이). None 이면 표시 지움. 못 찾으면 False.
         surface_key = "prim 경로#다각형 번호" (그 면 안 가장 작은 다각형 번호. 메시가 아니면 "prim 경로#x,y,z")"""
-        return instance().select(surface_key, label)
+        return instance().select(target)
 
     @classmethod
-    def current(cls):
-        """지금 표시 중인 면 {"label", "center", "surface_key"}. 없으면 None.
+    def get(cls):
+        """지금 표시 중인 표면 정보 {"label", "center", "surface_key"}. 없으면 None. 웹이 아무 때나 부른다.
         center = 중점에서 그 prim 의 월드 위치를 뺀 값 (월드 축)"""
-        return instance().current()
+        return instance().get()
 
     # -- 알림 -----------------------------------------------------------------------------------
 

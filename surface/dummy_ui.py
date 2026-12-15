@@ -32,10 +32,9 @@ class SurfaceDummyUI:
                 with ui.HStack(height=0, spacing=4):
                     ui.Button("켜기", clicked_fn=functools.partial(self._enable, True))
                     ui.Button("끄기", clicked_fn=functools.partial(self._enable, False))
-                    ui.Button("get", clicked_fn=self._get)
                     ui.Button("표시 지움", clicked_fn=functools.partial(SurfaceService.select, None))
                 self._status = ui.Label("꺼짐", height=0, word_wrap=True, style={"color": STATUS_COLOR})
-                ui.Label("면을 클릭하고 [get] 으로 목록에 넣기. 왼쪽 칸에 라벨, 좌표를 누르면 다시 선택 (좌표 = prim 위치 기준)",
+                ui.Label("면을 클릭하면 바로 목록에 들어간다 (get). 왼쪽 칸에 라벨, 좌표를 누르면 다시 선택 (좌표 = prim 위치 기준)",
                          height=0, word_wrap=True)
                 with ui.ScrollingFrame():
                     self._list = ui.VStack(height=0, spacing=2)
@@ -56,18 +55,17 @@ class SurfaceDummyUI:
         return next((r for r in self._rows if r["surface_key"] == key), None)
 
     def _get(self):
-        cur = SurfaceService.current()
-        if cur is None:
-            self._status.text = "넣을 면이 없음: 먼저 뷰포트에서 면을 클릭하세요"
-            return
-        row = self._row(cur["surface_key"])
+        """Kit 이 지금 검출한 표면 정보를 받아 목록에 넣는다. 이미 있는 면이면 그 줄 (중점만 새로)"""
+        info = SurfaceService.get()
+        if info is None:
+            return None
+        row = self._row(info["surface_key"])
         if row is None:
-            self._rows.append({"label": "", "center": cur["center"], "surface_key": cur["surface_key"]})
-            self._status.text = "목록에 넣음"
+            row = {"label": "", "center": info["center"], "surface_key": info["surface_key"]}
+            self._rows.append(row)
         else:
-            row["center"] = cur["center"]
-            self._status.text = "이미 목록에 있음"
-        self._rebuild_later()
+            row["center"] = info["center"]
+        return row
 
     def _pick(self, key, field=None):
         row = self._row(key)
@@ -75,7 +73,7 @@ class SurfaceDummyUI:
             return
         if field is not None:  # 입력 중인 라벨도 먼저 반영
             row["label"] = field.model.get_value_as_string().strip()
-        if not SurfaceService.select(key, row["label"]):
+        if not SurfaceService.select(dict(row)):
             self._status.text = "다시 찾지 못함 (prim 이 없거나 형상이 바뀜)"
 
     def _set_label(self, key, model):
@@ -83,13 +81,13 @@ class SurfaceDummyUI:
         if row is None:
             return
         row["label"] = model.get_value_as_string().strip()
-        cur = SurfaceService.current()
+        cur = SurfaceService.get()
         if cur is not None and cur["surface_key"] == key:  # 지금 표시 중이면 Kit 표기도
-            SurfaceService.select(key, row["label"])
+            SurfaceService.select(dict(row))
 
     def _remove(self, key):
         self._rows = [r for r in self._rows if r["surface_key"] != key]
-        cur = SurfaceService.current()
+        cur = SurfaceService.get()
         if cur is not None and cur["surface_key"] == key:
             SurfaceService.select(None)
         self._rebuild_later()
@@ -99,10 +97,10 @@ class SurfaceDummyUI:
     def _on_change(self, reason, row=None):
         if reason == "missing":
             return
-        if reason == "pick":  # 목록에 있는 면을 클릭했으면 그 라벨을 붙여 다시 표시
-            known = self._row(row["surface_key"])
+        if reason == "pick":  # 찍으면 바로 get. 라벨이 붙은 면이면 그 표면 정보로 다시 표시
+            known = self._get()
             if known is not None and known["label"]:
-                asyncio.get_event_loop().call_soon(SurfaceService.select, known["surface_key"], known["label"])
+                asyncio.get_event_loop().call_soon(SurfaceService.select, dict(known))
         if reason == "select" and row is not None:
             known = self._row(row["surface_key"])
             if known is not None:
@@ -123,7 +121,7 @@ class SurfaceDummyUI:
     def _rebuild(self):
         if self._list is None:
             return
-        cur = SurfaceService.current()
+        cur = SurfaceService.get()
         picked = cur["surface_key"] if cur else None
         self._list.clear()
         with self._list:
