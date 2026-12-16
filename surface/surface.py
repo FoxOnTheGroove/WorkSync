@@ -16,7 +16,6 @@
 import asyncio
 import hashlib
 import math
-import unicodedata
 
 from .surface_constant import *  # noqa: F401,F403  (색, 글자 크기, 허용값 등은 surface_constant.py 에서)
 
@@ -388,23 +387,6 @@ def to_json(face) -> dict:
 # -- Kit: 뷰포트 층 -----------------------------------------------------------------------------
 
 
-def _dpi() -> float:
-    """Kit 화면 배율 (글자는 이만큼 커지는데 화면 px 도형은 그대로라 바탕 크기에 곱한다)"""
-    try:
-        import omni.ui as ui
-        return float(ui.Workspace.get_dpi_scale()) or 1.0
-    except Exception:
-        return 1.0
-
-
-def _text_size(text):
-    """글자 크기 어림 (화면 px): 폭 = 글자마다 (한글 등 넓은 글자는 1em, 나머지는 LABEL_CHAR_EM),
-    높이 = 1.2em. 화면 배율을 곱한다"""
-    em = LABEL_PX * _dpi()
-    wide = sum(1.0 if unicodedata.east_asian_width(ch) in ("W", "F") else LABEL_CHAR_EM for ch in text)
-    return wide * em, 1.2 * em
-
-
 def _xyz(c) -> str:
     d = COORD_DECIMALS
     return f"({c[0]:.{d}f}, {c[1]:.{d}f}, {c[2]:.{d}f})"
@@ -494,6 +476,10 @@ class _View:
             self._clip = _clip_frame(ui)
             with self._clip:
                 self._scene_view = sc.SceneView()
+            # 라벨 층 (2D 위젯): 글자에 맞춰 크는 둥근 사각형. 매 프레임 중점의 화면 자리로 옮긴다
+            self._label_clip = _clip_frame(ui)
+            with self._label_clip:
+                self._label_root = ui.ZStack()
         with self._scene_view.scene:
             self.mark_root = sc.Transform()
             self.pick_root = sc.Transform()
@@ -504,6 +490,10 @@ class _View:
         self._press = None
         self._screen = None
         self._token = None
+        self._label_at = None       # 라벨을 매달 월드 점 (중점). 없으면 None
+        self._label_panel = None
+        self._label_placer = None
+        self._follow = None         # 매 프레임 구독 (라벨이 있을 때만)
 
     def arm(self, on: bool) -> None:
         """클릭 받기 켜기 / 끄기. 켜 둔 동안 Kit 클릭 선택을 잠근다"""
@@ -537,6 +527,7 @@ class _View:
         sc, ui = self.sc, self.ui
         self.mark_root.clear()
         if face is None:
+            self._show_label("", None)
             return
         with self.mark_root:
             ring = face["outline"]
@@ -545,35 +536,97 @@ class _View:
                 sc.Line([float(c) for c in ring[i]], [float(c) for c in ring[(i + 1) % len(ring)]],
                         color=line_color, thickness=OUTLINE_PX)
             c = [float(v) for v in face["center"]]
-            text = face.get("label") or ""  # 뷰포트에는 라벨만 (좌표는 표기하지 않는다)
             with sc.Transform(transform=sc.Matrix44.get_translation_matrix(*c)):
                 with sc.Transform(scale_to=sc.Space.SCREEN):
                     with sc.Transform(look_at=sc.Transform.LookAt.CAMERA):
-                        # 중점: 화면을 보는 원 (크기는 화면 px 고정). 테두리로 밝은 면 위에서도 보이게
+                        # 중점: 화면을 보는 원 (크기는 화면 px 고정)
                         sc.Arc(CENTER_PX / 2.0, color=ui.color(*CENTER_COLOR), tesselation=CENTER_SEGMENTS)
                         if CENTER_BORDER_PX > 0:
                             sc.Arc(CENTER_PX / 2.0, color=ui.color(*CENTER_BORDER_COLOR), wireframe=True,
                                    thickness=CENTER_BORDER_PX, tesselation=CENTER_SEGMENTS)
-                        if text:  # 중심 원 아래 가운데 정렬
-                            # 바탕 윗변 가운데가 LABEL_OFFSET. 바탕과 글자는 같은 점을 가운데로 (글자 높이 어림이 틀려도 치우치지 않게)
-                            tw, th = _text_size(text)
-                            w, h = tw + 2 * LABEL_PAD_PX, th + 2 * LABEL_PAD_PX
-                            with sc.Transform(transform=sc.Matrix44.get_translation_matrix(
-                                    LABEL_OFFSET[0], LABEL_OFFSET[1] - h / 2, 0)):
-                                if LABEL_BG_COLOR[3] > 0:
-                                    with sc.Transform(transform=sc.Matrix44.get_translation_matrix(0, 0, -1)):
-                                        sc.Rectangle(w, h, color=ui.color(*LABEL_BG_COLOR))
-                                sc.Label(text, color=ui.color(*LABEL_COLOR), size=LABEL_PX,
-                                         alignment=ui.Alignment.CENTER)
+        self._show_label(face.get("label") or "", c)  # 뷰포트에는 라벨만 (좌표는 표기하지 않는다)
+
+    # 라벨 (2D 위젯) ---------------------------------------------------------------------------
+
+    def _show_label(self, text, at) -> None:
+        """중점 아래 가운데에 둥근 사각형 라벨. 크기는 위젯이 글자에 맞춘다 (재지 않는다)"""
+        ui = self.ui
+        self._label_root.clear()
+        self._label_panel = self._label_placer = None
+        self._label_at = None
+        if not text or at is None:
+            self._follow_frames(False)
+            return
+        with self._label_root:
+            self._label_placer = ui.Placer(draggable=False, offset_x=0, offset_y=0)
+            with self._label_placer:
+                self._label_panel = ui.ZStack(width=0, height=0)
+                with self._label_panel:
+                    ui.Rectangle(style={"background_color": ui.color(*LABEL_BG_COLOR),
+                                        "border_radius": LABEL_RADIUS_PX})
+                    with ui.VStack(width=0, height=0, style={"margin_width": LABEL_PAD_PX,
+                                                             "margin_height": LABEL_PAD_PX / 2}):
+                        ui.Label(text, width=0, height=0, alignment=ui.Alignment.CENTER,
+                                 style={"font_size": LABEL_PX, "color": ui.color(*LABEL_COLOR)})
+        self._label_panel.visible = False  # 크기를 알고 자리를 잡은 뒤에 보인다
+        self._label_at = tuple(at)
+        self._follow_frames(True)
+
+    def _follow_frames(self, on: bool) -> None:
+        if on and self._follow is None:
+            try:
+                import omni.kit.app
+                self._follow = omni.kit.app.get_app().get_update_event_stream().create_subscription_to_pop(
+                    lambda e: self._place_label(), name=f"{NAME}.label")
+            except Exception as e:
+                print(f"{TAG} label will not follow the camera: {type(e).__name__}: {e}")
+        elif not on and self._follow is not None:
+            self._follow = None
+
+    def _to_screen(self, point):
+        """월드 점을 라벨 층의 픽셀로 (왼쪽 위 0). 카메라 뒤면 None"""
+        from pxr import Gf
+        api = self.api
+        at = Gf.Vec3d(*point)
+        if api.view.Transform(at)[2] >= 0.0:
+            return None
+        try:
+            to_ndc = api.world_to_ndc
+        except AttributeError:
+            to_ndc = api.view * api.projection
+        ndc = to_ndc.Transform(at)
+        w, h = self._label_clip.computed_width, self._label_clip.computed_height
+        if not w or not h:
+            return None
+        return (ndc[0] * 0.5 + 0.5) * w, (0.5 - ndc[1] * 0.5) * h
+
+    def _place_label(self) -> None:
+        """한 프레임 몫: 라벨을 중점 화면 자리 아래 가운데로 (원 가장자리에서 LABEL_GAP_PX)"""
+        panel, placer = self._label_panel, self._label_placer
+        if panel is None or self._label_at is None or self.api is None:
+            return
+        try:
+            spot = self._to_screen(self._label_at)
+            pw, ph = panel.computed_width, panel.computed_height
+            if spot is None or pw <= 0 or ph <= 0:
+                panel.visible = False
+                return
+            placer.offset_x = spot[0] - pw * 0.5
+            placer.offset_y = spot[1] + CENTER_PX * 0.5 + LABEL_GAP_PX
+            panel.visible = True
+        except Exception as e:
+            print(f"{TAG} could not place the label: {type(e).__name__}: {e}")
+            self._show_label("", None)
 
     def destroy(self) -> None:
         self.arm(False)
         self.mark_root.clear()
+        self._show_label("", None)
         try:
             self.api.remove_scene_view(self._scene_view)
         except Exception:
             pass
-        for item in (self._scene_view, self._clip):
+        for item in (self._scene_view, self._clip, self._label_root, self._label_clip):
             try:
                 item.destroy()
             except Exception:
