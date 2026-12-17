@@ -4,8 +4,8 @@ __all__ = ["SurfaceService"]
 
 
 class SurfaceService:
-    """밖 (웹) 에서 부르는 API. 주고받는 값은 {"label", "center", "surface_key"} 뿐.
-    라벨-면 목록은 밖이 갖고, Kit 은 지금 표시 중인 면 하나만 안다"""
+    """밖 (웹) 에서 부르는 API. 주고받는 페이로드는 {"items": [{"key", "name", "position"}], "selected": key}.
+    Kit -> 웹: 클릭 알림 (add_listener). 웹 -> Kit: set_items"""
 
     # -- 뷰포트 / 켜기 끄기 ---------------------------------------------------------------------
 
@@ -26,11 +26,10 @@ class SurfaceService:
     # -- 면 -------------------------------------------------------------------------------------
 
     @classmethod
-    def select(cls, target):
-        """target = surface key 문자열, 또는 표면 정보 {"label", "center", "surface_key"}.
-        그 표면을 찾아 표시한다 (표면 정보면 그 label 로, key 만이면 기본 라벨 Point_n). None 이면 표시 지움. 못 찾으면 False.
-        surface_key = "prim 경로#다각형 번호" (그 면 안 가장 작은 다각형 번호. 메시가 아니면 "prim 경로#x,y,z")"""
-        return instance().select(target)
+    def set_items(cls, payload):
+        """웹 -> Kit. payload = {"items": [{"key", "name", "position"}], "selected": key 또는 None}.
+        items 로 Kit 목록을 덮어쓰고 selected 를 표시한다 (None 이거나 items 에 없는 key 면 선택 풀림)"""
+        return instance().set_items(payload)
 
     @classmethod
     def get(cls):
@@ -44,8 +43,8 @@ class SurfaceService:
 
     @classmethod
     def add_listener(cls, fn):
-        """바뀔 때마다 fn(reason, row). row = {"label", "center", "surface_key"}.
-        reason: pick (뷰포트 클릭, label 은 기본 라벨 Point_n) / select / clear (row None) / missing (center None)"""
+        """Kit -> 웹. 뷰포트를 클릭할 때마다 fn(payload): 클릭한 표면을 Kit 목록에 넣은 뒤
+        {"items": [{"key", "name", "position"}], "selected": 클릭한 key (빈 곳이면 None)}"""
         return instance().add_listener(fn)
 
     @classmethod

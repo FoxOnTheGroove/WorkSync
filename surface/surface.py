@@ -651,6 +651,8 @@ class Surface:
         self._vph = None        # bind 로 받은 뷰포트
         self.last = None        # 지금 표시 중인 결과 (JSON 형식, label 포함). 없으면 None
         self._numbers = {}      # surface_key -> 기본 라벨 번호 (이 Kit 세션 동안, 같은 표면이면 같은 번호)
+        self._items = []        # Kit 의 아이템 목록 [{"key", "name", "position"}] (세션 메모리)
+        self._selected = None   # 선택된 key (표시 중). 없으면 None
         self._listeners = []
 
     # 뷰포트 / 켜기 끄기 -------------------------------------------------------------------------
@@ -710,9 +712,8 @@ class Surface:
             self._orbit_click(True)
         self._revoke()
         self._cache = {}
-        if self.last is not None:
-            self.last = None
-            self._notify("clear", None)
+        self.last = None
+        self._selected = None  # 끄면 선택도 풀린다 (알림은 보내지 않는다: 알림은 클릭 때만)
         print(f"{TAG} disabled")
         return True
 
@@ -766,9 +767,13 @@ class Surface:
         loop.call_later(PICK_TIMEOUT_S, lambda: answer() if not state["done"] else None)
 
     def _answered(self, view, args) -> None:
+        """뷰포트 클릭의 답: 맞힌 표면을 Kit 목록에 넣고 (이미 있으면 이름은 그대로) 선택한 뒤,
+        목록 전체와 선택 key 를 알린다. 빈 곳이면 선택을 풀고 알린다"""
         if not args or not args[0]:
-            self._clear()
+            self._show(None)
+            self._selected = None
             print(f"{TAG} empty space" if args else f"{TAG} no answer from the viewport")
+            self._notify(self.payload())
             return
         path, hit = str(args[0]), [float(c) for c in args[1]]
         try:
@@ -776,10 +781,19 @@ class Surface:
         except Exception as e:
             print(f"{TAG} face failed: {type(e).__name__}: {e}")
             return
-        face["label"] = self._default_label(self.surface_key_of(face))  # 기본 라벨. 웹에 있는 표면이면 웹이 무시
+        key = self.surface_key_of(face)
+        position = [float(c) for c in face["rel_center"]]
+        item = self._item(key)
+        if item is None:  # 새 표면: 기본 이름 Point_n
+            item = {"key": key, "name": self._default_label(key), "position": position}
+            self._items.append(item)
+        else:
+            item["position"] = position
+        face["label"] = item["name"]
+        self._selected = key
         self._show(face)
         self._print(face)
-        self._notify("pick", self._row(face))
+        self._notify(self.payload())  # <- 클릭 알림 (Kit -> 웹): {"items": [...], "selected": key}
 
     @staticmethod
     def _text(rec) -> str:
@@ -808,39 +822,64 @@ class Surface:
         """지금 표시 중인 면 {"label", "center", "surface_key"}. 없으면 None"""
         return self._row(self.last) if self.last is not None else None
 
-    def _clear(self) -> None:
-        if self.last is not None:
-            self._show(None)
-            self._notify("clear", None)
+    # 아이템 목록 (Kit <-> 웹) ------------------------------------------------------------------
+    # 주고받는 페이로드: {"items": [{"key", "name", "position"}], "selected": key 또는 None}
+    #   key = "prim 경로#다각형 번호", name = 이름 (기본 Point_n), position = 중점 - prim 월드 위치 (월드 축)
 
-    def select(self, target) -> bool:
-        """target = surface key 문자열, 또는 표면 정보 {"label", "center", "surface_key"}.
-        그 표면을 지금 장면에서 다시 찾아 표시한다 (표면 정보면 그 label 로, key 만이면 기본 라벨 Point_n).
-        None 이면 표시를 지운다.
-        켜지 않았어도 bind 받은 뷰포트에 표시한다. 못 찾으면 False"""
-        if target is None:
-            self._clear()
+    def _item(self, key):
+        return next((it for it in self._items if it["key"] == key), None)
+
+    def payload(self) -> dict:
+        """지금 Kit 의 목록 전체와 선택 key (사본)"""
+        return {"items": [dict(it, position=list(it["position"])) for it in self._items],
+                "selected": self._selected}
+
+    def set_items(self, payload) -> bool:
+        """웹 -> Kit. items 로 Kit 목록을 덮어쓰고, selected 를 표시한다.
+        selected 가 None 이거나 items 에 없는 key 면 선택을 푼다. 알림은 보내지 않는다"""
+        payload = payload if isinstance(payload, dict) else {}
+        items = []
+        for it in payload.get("items") or []:
+            try:
+                key = str(it["key"])
+                pos = [float(c) for c in (it.get("position") or [0.0, 0.0, 0.0])][:3]
+            except Exception:
+                print(f"{TAG} set_items: bad item skipped: {it!r}")
+                continue
+            if key and self._item_in(items, key) is None:
+                items.append({"key": key, "name": str(it.get("name") or ""), "position": pos})
+        self._items = items
+        selected = payload.get("selected")
+        item = self._item(selected) if selected is not None else None
+        if item is None:
+            self._unselect()
             return True
-        if isinstance(target, dict):
-            surface_key, label = target.get("surface_key"), target.get("label")
+        if selected == self._selected and self.last is not None:  # 같은 면: 다시 찾지 않고 이름만
+            face = dict(self.last, label=item["name"])
         else:
-            surface_key, label = target, ""
-        label = label.strip() if isinstance(label, str) else ""
-        try:
-            face = self.find_key(surface_key)
-        except Exception as e:
-            print(f"{TAG} select failed: {type(e).__name__}: {e}")
-            face = None
-        if face is None:
-            print(f"{TAG} {label or surface_key}: face not found (prim gone or geometry changed)")
-            self._notify("missing", {"label": label, "center": None, "surface_key": surface_key})
-            return False
-        face["label"] = label or self._default_label(surface_key)  # 라벨이 없으면 (key 만 오면) 기본 라벨
-        self._ensure_views()
+            try:
+                face = self.find_key(selected)
+            except Exception as e:
+                print(f"{TAG} set_items: find failed: {type(e).__name__}: {e}")
+                face = None
+            if face is None:
+                print(f"{TAG} {item['name'] or selected}: face not found (prim gone or geometry changed)")
+                self._unselect()
+                return False
+            face["label"] = item["name"]
+            self._ensure_views()
+        self._selected = selected
         self._show(face)
         self._print(face)
-        self._notify("select", self._row(face))
         return True
+
+    @staticmethod
+    def _item_in(items, key):
+        return next((it for it in items if it["key"] == key), None)
+
+    def _unselect(self) -> None:
+        self._selected = None
+        self._show(None)
 
     @staticmethod
     def surface_key_of(rec) -> str:
@@ -901,9 +940,7 @@ class Surface:
     # 알림 -------------------------------------------------------------------------------------
 
     def add_listener(self, fn) -> None:
-        """바뀔 때마다 fn(reason, row). row = {"label", "center", "surface_key"}.
-        reason: pick (뷰포트 클릭, label 은 기본 라벨 Point_n) / select (select 로 표시) / clear (표시 지움, row None) /
-        missing (select 로 못 찾음, center None)"""
+        """뷰포트를 클릭할 때마다 fn(payload). payload = {"items": [{"key", "name", "position"}], "selected": key}"""
         if fn not in self._listeners:
             self._listeners.append(fn)
 
@@ -911,10 +948,11 @@ class Surface:
         if fn in self._listeners:
             self._listeners.remove(fn)
 
-    def _notify(self, reason: str, row=None) -> None:
+    def _notify(self, payload) -> None:
+        """클릭 알림 (Kit -> 웹). 웹 이벤트로 보내려면 여기를 바꾼다"""
         for fn in list(self._listeners):
             try:
-                fn(reason, row)
+                fn(payload)
             except Exception as e:
                 print(f"{TAG} listener failed: {type(e).__name__}: {e}")
 
