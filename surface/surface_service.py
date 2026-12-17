@@ -34,7 +34,7 @@ class SurfaceService:
     @classmethod
     def get(cls):
         """지금 표시 중인 표면 정보 {"label", "center", "surface_key"}. 없으면 None. 웹이 아무 때나 부른다.
-        뷰포트에서 찍은 표면의 label 은 기본 라벨 Point_n (이 Kit 세션에서 표면마다 번호, 같은 표면이면 같은 번호).
+        뷰포트에서 찍은 표면의 label 은 "" (이름은 웹이 붙인다).
         웹은 surface_key 로 자기 목록과 비교해, 이미 있는 표면이면 label 을 무시한다.
         center = 중점에서 그 prim 의 월드 위치를 뺀 값 (월드 축)"""
         return instance().get()

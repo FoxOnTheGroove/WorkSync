@@ -670,7 +670,6 @@ class Surface:
         self._bus_type = None
         self._vph = None        # bind 로 받은 뷰포트
         self.last = None        # 지금 표시 중인 결과 (JSON 형식, label 포함). 없으면 None
-        self._numbers = {}      # surface_key -> 기본 라벨 번호 (이 Kit 세션 동안, 같은 표면이면 같은 번호)
         self._items = []        # Kit 의 아이템 목록 [{"key", "name", "position"}] (세션 메모리)
         self._selected = None   # 선택된 key (표시 중). 없으면 None
         self._listeners = []
@@ -804,8 +803,8 @@ class Surface:
         key = self.surface_key_of(face)
         position = [float(c) for c in face["rel_center"]]
         item = self._item(key)
-        if item is None:  # 새 표면: 기본 이름 Point_n
-            item = {"key": key, "name": self._default_label(key), "position": position}
+        if item is None:  # 새 표면: 이름은 빈칸 (이름은 웹이 붙인다)
+            item = {"key": key, "name": "", "position": position}
             self._items.append(item)
         else:
             item["position"] = position
@@ -826,16 +825,9 @@ class Surface:
 
     # 밖과 주고받기 ----------------------------------------------------------------------------
 
-    def _default_label(self, surface_key) -> str:
-        """기본 라벨 Point_n: 이 세션에서 처음 보는 표면이면 다음 번호, 본 적 있으면 그 번호"""
-        n = self._numbers.get(surface_key)
-        if n is None:
-            n = self._numbers[surface_key] = len(self._numbers) + 1
-        return f"{LABEL_PREFIX}{n}"
-
     def _row(self, face) -> dict:
         """밖에 주는 값: label, center (prim 위치 기준, 월드 축), surface_key"""
-        return {"label": face.get("label") or self._default_label(self.surface_key_of(face)), "center": [float(c) for c in face["rel_center"]],
+        return {"label": face.get("label") or "", "center": [float(c) for c in face["rel_center"]],
                 "surface_key": self.surface_key_of(face)}
 
     def get(self):
@@ -844,7 +836,7 @@ class Surface:
 
     # 아이템 목록 (Kit <-> 웹) ------------------------------------------------------------------
     # 주고받는 페이로드: {"items": [{"key", "name", "position"}], "selected": key 또는 None}
-    #   key = "prim 경로#다각형 번호", name = 이름 (기본 Point_n), position = 중점 - prim 월드 위치 (월드 축)
+    #   key = "prim 경로#다각형 번호", name = 이름 (Kit 이 새로 넣을 때는 ""), position = 중점 - prim 월드 위치 (월드 축)
 
     def _item(self, key):
         return next((it for it in self._items if it["key"] == key), None)
