@@ -95,6 +95,22 @@ def plane_basis(normal, up):
     return n, hor, ver
 
 
+def _lay_matrix(normal):
+    """원 (지역 XY 평면) 을 법선에 수직인 평면에 눕히는 회전 16 값 (행 순서, 행 = 지역 X, Y, Z 의 월드 방향).
+    법선이 없으면 None"""
+    np = _np()
+    if normal is None:
+        return None
+    n = _unit(np.asarray(normal, dtype=np.float64))
+    if n is None:
+        return None
+    n, hor, ver = plane_basis(n, [0.0, 0.0, 1.0])
+    return [float(hor[0]), float(hor[1]), float(hor[2]), 0.0,
+            float(ver[0]), float(ver[1]), float(ver[2]), 0.0,
+            float(n[0]), float(n[1]), float(n[2]), 0.0,
+            0.0, 0.0, 0.0, 1.0]
+
+
 def _decimate(P, limit=MAX_OUTLINE):
     np = _np()
     if len(P) <= limit:
@@ -536,10 +552,14 @@ class _View:
                 sc.Line([float(c) for c in ring[i]], [float(c) for c in ring[(i + 1) % len(ring)]],
                         color=line_color, thickness=OUTLINE_PX)
             c = [float(v) for v in face["center"]]
+            lay = _lay_matrix(face.get("normal")) if face.get("kind") != "point" else None
             with sc.Transform(transform=sc.Matrix44.get_translation_matrix(*c)):
                 with sc.Transform(scale_to=sc.Space.SCREEN):
-                    with sc.Transform(look_at=sc.Transform.LookAt.CAMERA):
-                        # 중점: 화면을 보는 원 (크기는 화면 px 고정)
+                    # 중점 원 (크기는 화면 px 고정): 면이면 표면에 눕히고 (비스듬히 보면 타원),
+                    # 메시가 아니면 (법선을 모름) 카메라를 본다
+                    rot = sc.Transform(transform=sc.Matrix44(*lay)) if lay is not None else \
+                        sc.Transform(look_at=sc.Transform.LookAt.CAMERA)
+                    with rot:
                         sc.Arc(CENTER_PX / 2.0, color=ui.color(*CENTER_COLOR), tesselation=CENTER_SEGMENTS)
                         if CENTER_BORDER_PX > 0:
                             sc.Arc(CENTER_PX / 2.0, color=ui.color(*CENTER_BORDER_COLOR), wireframe=True,
